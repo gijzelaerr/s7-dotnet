@@ -15,6 +15,10 @@ internal static partial class Program
         ["optimize", var g, var m, var pdu, var k, var items] => Optimize(g, m, pdu, k, items),
         ["logo", var hex, var data] => LogoRead(hex, data),
         ["logowrite", var hex, var value, var cur] => LogoWrite(hex, value, cur),
+        ["partner", var hex] => PartnerOf(hex),
+        ["partnerack", var hex] => PartnerAck(hex),
+        ["usend", var hex] => Usend(hex),
+        ["bsendrecv", var counter, var frames] => BsendRecv(counter, frames),
         _ => "reject",
     };
 }
