@@ -60,3 +60,25 @@ public class PduTests
         Assert.Equal(new byte[] { 0, 9, 8, 7, 0 }, S7Pdu.DecodeAreaRead(4, Area.DB, 5, S7Pdu.DecodeResponse(read)));
     }
 }
+
+public class LogoTests
+{
+    [Fact]
+    public async Task ReadsAndWritesVmAddressesThroughDb1()
+    {
+        await using var server = new S7.Server.S7Server();
+        var vm = new byte[64];
+        server.RegisterArea(Area.DB, 1, vm);
+        server.Start(0);
+        await using var logo = await S7.Logo.LogoClient.ConnectAsync("127.0.0.1", 0x1000, 0x2000, server.Port);
+        await logo.WriteAsync("VW10", -200);
+        Assert.Equal(-200, await logo.ReadAsync("VW10"));
+        await logo.WriteAsync("V3.2", 1);
+        await logo.WriteAsync("V3.5", 1);
+        await logo.WriteAsync("V3.2", 0);
+        Assert.Equal(0x20, vm[3]);
+        Assert.Equal(1, await logo.ReadAsync("V3.5"));
+        await logo.WriteAsync("VD20", 123456789);
+        Assert.Equal(123456789, await logo.ReadAsync("VD20"));
+    }
+}
