@@ -10,6 +10,9 @@ internal static partial class Program
         ["tagvalue", var t, var count, var bit, var hex] => TagValue(t, count, bit, hex),
         ["tagencode", var t, var count, var bit, var current, var values] => TagEncode(t, count, bit, current, values),
         ["dbspec", var hex] => DbSpec(hex),
+        ["diagbuf", var hex] => DiagBuf(hex),
+        ["szlrecord", var hex] => SzlRecord(hex),
+        ["optimize", var g, var m, var pdu, var k, var items] => Optimize(g, m, pdu, k, items),
         _ => "reject",
     };
 }
