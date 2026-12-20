@@ -5,13 +5,12 @@ namespace S7.Tests;
 
 /// <summary>
 /// Tests against python-snap7's server emulator, which integration/run.py starts and names in S7_EMULATOR
-/// (host:port). Without it they pass without doing anything. DB1 holds bytes(range(256)) * 4, DB2 64 KiB of zeros,
-/// DB3 and every other area 100 bytes.
+/// (host:port). Without it they pass without doing anything.
 /// </summary>
 [Trait("Category", "Emulator")]
-public class EmulatorTests
+public class PythonEmulatorTests : ClientTests
 {
-    private static async Task<S7Client?> ConnectAsync()
+    protected override async Task<S7Client?> ConnectAsync()
     {
         var address = Environment.GetEnvironmentVariable("S7_EMULATOR");
         if (string.IsNullOrEmpty(address))
@@ -21,6 +20,42 @@ public class EmulatorTests
         var colon = address.LastIndexOf(':');
         return await S7Client.ConnectAsync(address[..colon], 0, 1, new S7ClientOptions { Port = int.Parse(address[(colon + 1)..]) });
     }
+}
+
+/// <summary>The areas integration/emulator.py registers, served by this library's own server.</summary>
+public sealed class ServerFixture : IDisposable
+{
+    public ServerFixture()
+    {
+        Server.RegisterArea(Area.DB, 1, Enumerable.Range(0, 1024).Select(i => (byte)i).ToArray());
+        Server.RegisterArea(Area.DB, 2, new byte[65536]);
+        Server.RegisterArea(Area.DB, 3, new byte[100]);
+        foreach (var area in new[] { Area.PE, Area.PA, Area.MK, Area.TM, Area.CT })
+        {
+            Server.RegisterArea(area, 0, new byte[100]);
+        }
+        Server.Start(0);
+    }
+
+    public S7.Server.S7Server Server { get; } = new();
+
+    public void Dispose() => Server.Dispose();
+}
+
+/// <summary>The same tests against this library's own server.</summary>
+public class OwnServerTests(ServerFixture fixture) : ClientTests, IClassFixture<ServerFixture>
+{
+    protected override async Task<S7Client?> ConnectAsync() =>
+        await S7Client.ConnectAsync("127.0.0.1", 0, 1, new S7ClientOptions { Port = fixture.Server.Port });
+}
+
+/// <summary>
+/// Client tests against an emulator whose DB1 holds bytes(range(256)) * 4, DB2 64 KiB of zeros, and DB3 and every other
+/// area 100 bytes.
+/// </summary>
+public abstract class ClientTests
+{
+    protected abstract Task<S7Client?> ConnectAsync();
 
     [Fact]
     public async Task ConnectNegotiatesAPdu()
