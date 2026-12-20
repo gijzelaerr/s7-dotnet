@@ -13,6 +13,8 @@ internal static partial class Program
         ["diagbuf", var hex] => DiagBuf(hex),
         ["szlrecord", var hex] => SzlRecord(hex),
         ["optimize", var g, var m, var pdu, var k, var items] => Optimize(g, m, pdu, k, items),
+        ["logo", var hex, var data] => LogoRead(hex, data),
+        ["logowrite", var hex, var value, var cur] => LogoWrite(hex, value, cur),
         _ => "reject",
     };
 }
