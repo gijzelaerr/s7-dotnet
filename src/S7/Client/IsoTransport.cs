@@ -114,6 +114,23 @@ internal sealed class IsoTransport : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Take an accepted TCP connection: read the COTP connection request and confirm it as python-snap7's partner does
+    /// (the peer's reference, source reference 1, TPDU size 1024).
+    /// </summary>
+    public static async Task<IsoTransport> AcceptAsync(TcpClient tcp, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        tcp.NoDelay = true;
+        var t = new IsoTransport(tcp, timeout);
+        var cr = await t.ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+        if (cr.Length < 7 || cr[1] != Iso.ConnectionRequest)
+        {
+            throw new S7ConnectionException("expected a COTP connection request");
+        }
+        await t.WriteFrameAsync([9, Iso.ConnectionConfirm, cr[4], cr[5], 0, 1, 0, 0xC0, 1, 0x0A], cancellationToken).ConfigureAwait(false);
+        return t;
+    }
+
     private async Task<T> WithTimeout<T>(Func<CancellationToken, ValueTask<T>> io, string what, CancellationToken cancellationToken)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

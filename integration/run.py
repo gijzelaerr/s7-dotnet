@@ -25,7 +25,12 @@ def main() -> int:
         if len(line) != 2 or line[0] != "PORT":
             print("the emulator did not start", file=sys.stderr)
             return 1
-        env = dict(os.environ, S7_EMULATOR=f"127.0.0.1:{line[1]}")
+        env = dict(
+            os.environ,
+            S7_EMULATOR=f"127.0.0.1:{line[1]}",
+            S7_PYTHON=sys.executable,
+            S7_PARTNER_PEER=str(ROOT / "integration" / "partner_peer.py"),
+        )
         command = ["dotnet", "test", str(ROOT / "tests" / "S7.Tests"), "-c", "Release", "--filter", "Category=Emulator"]
         command += sys.argv[1:]
         return subprocess.call(command, cwd=ROOT, env=env)

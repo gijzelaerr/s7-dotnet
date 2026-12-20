@@ -4,14 +4,15 @@
 
 A pure C# implementation of the classic Siemens S7 protocol: S7-300 and S7-400 PLCs, and PUT/GET
 access on S7-1200 and S7-1500. It is a port of
-[python-snap7](https://github.com/gijzelaerr/python-snap7) with no native dependencies, targeting
-.NET 8 and .NET 10. Its codecs are checked against the conformance corpus of
-[s7-lean](https://github.com/gijzelaerr/s7-lean).
+[python-snap7](https://github.com/gijzelaerr/python-snap7) with no native or NuGet dependencies,
+targeting .NET 8 and .NET 10: the client, the server emulator, the LOGO! client, peer-to-peer
+partners, the S7-200 PPI client and PROFINET DCP discovery. Its codecs are checked against the
+conformance corpus of [s7-lean](https://github.com/gijzelaerr/s7-lean).
 
 > [!WARNING]
-> This is an unofficial implementation, not a Siemens product. Work in progress: the codecs and
-> the server emulator's job handling are in place, the network client is being ported. Use it only
-> with an isolated, non-safety-critical controller.
+> This is an unofficial implementation, not a Siemens product, and it has been tested against the
+> python-snap7 emulator and partner only, not against real PLCs. Use it only with an isolated,
+> non-safety-critical controller.
 
 ## Install
 
@@ -21,12 +22,44 @@ Not on NuGet yet. Build from source:
 dotnet build S7.slnx -c Release
 ```
 
+## Quick start
+
+```csharp
+using S7;
+
+await using var client = await S7Client.ConnectAsync("192.168.0.1", rack: 0, slot: 1);
+
+byte[] data = await client.DbReadAsync(1, 0, 4);         // four bytes of DB1
+await client.DbWriteAsync(1, 0, [1, 2, 3, 4]);
+var value = await client.ReadTagAsync("DB1.DBW10:INT");   // PLC4X or nodeS7 tag syntax
+CpuStatus state = await client.GetCpuStateAsync();
+```
+
+Every operation also has a blocking form (`client.DbRead(1, 0, 4)`).
+
+| Namespace | What it has |
+|---|---|
+| `S7` | `S7Client` (areas, multi-item reads and writes, tags, blocks, upload and download, SZL, clock, password, PLC control, routed connections) and the PDU codecs |
+| `S7.Server` | `S7Server`, a PLC emulator on TCP, and its job handling |
+| `S7.Logo` | `LogoClient` and VM addresses (`V10.3`, `VW20`) |
+| `S7.Partner` | `S7Partner`: BSEND and USEND, active or passive |
+| `S7.Ppi` | `PpiClient` for S7-200 over a serial port |
+| `S7.Discovery` | PROFINET DCP Identify; bring your own raw Ethernet link (`IEthernetLink`) |
+| `S7.Tags`, `S7.Values`, `S7.Util` | tag addresses, tag values and date/time types, DB specifications |
+
 ## Documentation
 
-- `src/S7`: the library (namespace `S7` and its sub-namespaces `Tags`, `Values`, `Util`, `Logo`, `Partner`,
-  `Ppi`, `Discovery` and `Server`).
-- `tools/S7.Oracle`: `s7-dotnet-decode`, the decoder oracle for s7-lean's conformance corpus. CI checks it
-  against every corpus kind in `CORPUS_KINDS` at the s7-lean commit in `CORPUS_PIN`:
+Every public type and member has XML documentation, shipped with the package. The behaviour follows
+python-snap7; where they differ, the s7-lean model decides (see the conformance corpus below).
+
+## Testing
+
+- `dotnet test S7.slnx`: unit tests, and the client against this library's own server.
+- `python integration/run.py`: the client and partner against python-snap7's emulator and partner
+  (install python-snap7 at the commit in `SNAP7_PIN`).
+- `python integration/python_client.py`: python-snap7's client against this library's server.
+- `tools/S7.Oracle` builds `s7-dotnet-decode`, the decoder oracle for s7-lean's conformance corpus.
+  CI checks it against every corpus kind in `CORPUS_KINDS` at the s7-lean commit in `CORPUS_PIN`:
 
   ```console
   git clone https://github.com/gijzelaerr/s7-lean .corpus && git -C .corpus checkout "$(cat CORPUS_PIN)"
