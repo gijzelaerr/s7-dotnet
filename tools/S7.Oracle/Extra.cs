@@ -26,6 +26,8 @@ internal static partial class Program
         ["ppireq", var op, var reference, var area, var start, var arg, var pdu] => PpiRequest(op, reference, area, start, arg, pdu),
         ["dcpidentify", var dst, var src, var xid] => DcpIdentify(dst, src, xid),
         ["dcpresponse", var mac, var xid, var hex] => DcpResponse(mac, xid, hex),
+        ["serverjob", var cpu, var clock, var areas, var hex] => ServerJob(cpu, clock, areas, hex),
+        ["serversession", var cpu, var clock, var areas, var hex] => ServerSessionOf(cpu, clock, areas, hex),
         _ => "reject",
     };
 }
