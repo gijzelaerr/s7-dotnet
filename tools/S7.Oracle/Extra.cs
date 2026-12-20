@@ -24,6 +24,8 @@ internal static partial class Program
         ["ppiencode", var kind, var d, var s, var c, var hex] => PpiEncode(kind, d, s, c, hex),
         ["ppiexchange", var st, var lo, var r, var pdu, var stream] => PpiExchange(st, lo, r, pdu, stream),
         ["ppireq", var op, var reference, var area, var start, var arg, var pdu] => PpiRequest(op, reference, area, start, arg, pdu),
+        ["dcpidentify", var dst, var src, var xid] => DcpIdentify(dst, src, xid),
+        ["dcpresponse", var mac, var xid, var hex] => DcpResponse(mac, xid, hex),
         _ => "reject",
     };
 }
