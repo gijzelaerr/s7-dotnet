@@ -19,6 +19,11 @@ internal static partial class Program
         ["partnerack", var hex] => PartnerAck(hex),
         ["usend", var hex] => Usend(hex),
         ["bsendrecv", var counter, var frames] => BsendRecv(counter, frames),
+        ["ppiframe", var hex] => PpiFrameOf(hex),
+        ["ppiread", var hex] => PpiRead(hex),
+        ["ppiencode", var kind, var d, var s, var c, var hex] => PpiEncode(kind, d, s, c, hex),
+        ["ppiexchange", var st, var lo, var r, var pdu, var stream] => PpiExchange(st, lo, r, pdu, stream),
+        ["ppireq", var op, var reference, var area, var start, var arg, var pdu] => PpiRequest(op, reference, area, start, arg, pdu),
         _ => "reject",
     };
 }
