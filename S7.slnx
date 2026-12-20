@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/S7/S7.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/S7.Tests/S7.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/S7.Oracle/S7.Oracle.csproj" />
+  </Folder>
+</Solution>
