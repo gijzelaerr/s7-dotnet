@@ -1,0 +1,223 @@
+using S7.Values;
+using Xunit;
+
+namespace S7.Tests;
+
+/// <summary>
+/// Tests against python-snap7's server emulator, which integration/run.py starts and names in S7_EMULATOR
+/// (host:port). Without it they pass without doing anything. DB1 holds bytes(range(256)) * 4, DB2 64 KiB of zeros,
+/// DB3 and every other area 100 bytes.
+/// </summary>
+[Trait("Category", "Emulator")]
+public class EmulatorTests
+{
+    private static async Task<S7Client?> ConnectAsync()
+    {
+        var address = Environment.GetEnvironmentVariable("S7_EMULATOR");
+        if (string.IsNullOrEmpty(address))
+        {
+            return null;
+        }
+        var colon = address.LastIndexOf(':');
+        return await S7Client.ConnectAsync(address[..colon], 0, 1, new S7ClientOptions { Port = int.Parse(address[(colon + 1)..]) });
+    }
+
+    [Fact]
+    public async Task ConnectNegotiatesAPdu()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        Assert.True(c.PduLength >= 240);
+        Assert.True(c.Connected);
+    }
+
+    [Fact]
+    public async Task DbReadAndWrite()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        Assert.Equal(new byte[] { 10, 11, 12, 13, 14, 15 }, await c.DbReadAsync(1, 10, 6));
+        await c.DbWriteAsync(3, 4, [1, 2, 3]);
+        Assert.Equal(new byte[] { 0, 1, 2, 3, 0 }, await c.DbReadAsync(3, 3, 5));
+        // The blocking forms.
+        c.DbWrite(3, 10, [7]);
+        Assert.Equal(new byte[] { 7 }, c.DbRead(3, 10, 1));
+    }
+
+    [Fact]
+    public async Task LargeRangesAreChunked()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        var data = Enumerable.Range(0, 5000).Select(i => (byte)(i * 7)).ToArray();
+        await c.DbWriteAsync(2, 1000, data);
+        Assert.Equal(data, await c.DbReadAsync(2, 1000, data.Length));
+        var whole = await c.DbReadAsync(1, 0, 1024);
+        Assert.Equal(Enumerable.Range(0, 1024).Select(i => (byte)i).ToArray(), whole);
+    }
+
+    [Fact]
+    public async Task EveryAreaReadsBackWhatWasWritten()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        await c.MbWriteAsync(4, [9, 8, 7]);
+        Assert.Equal(new byte[] { 9, 8, 7 }, await c.MbReadAsync(4, 3));
+        await c.EbWriteAsync(4, [1, 2]);
+        Assert.Equal(new byte[] { 1, 2 }, await c.EbReadAsync(4, 2));
+        await c.AbWriteAsync(4, [3, 4]);
+        Assert.Equal(new byte[] { 3, 4 }, await c.AbReadAsync(4, 2));
+        await c.TmWriteAsync(4, [0, 5, 0, 6]);
+        Assert.Equal(new byte[] { 0, 5, 0, 6 }, await c.TmReadAsync(4, 2));
+        await c.CtWriteAsync(4, [0x12, 0x34]);
+        Assert.Equal(new byte[] { 0x12, 0x34 }, await c.CtReadAsync(4, 1));
+    }
+
+    [Fact]
+    public async Task MultiItemRequests()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        var written = await c.WriteItemsAsync([new S7WriteItem(Area.DB, 3, 20, [0xAA]), new S7WriteItem(Area.MK, 0, 50, [0xBB, 0xCC])]);
+        Assert.All(written, r => Assert.True(r.Ok));
+        var read = await c.ReadItemsAsync([
+            new S7Item(Area.DB, 3, 20, 1), new S7Item(Area.MK, 0, 50, 2), new S7Item(Area.DB, 1, 100, 3), new S7Item(Area.DB, 999, 0, 2),
+        ]);
+        Assert.Equal(new byte[] { 0xAA }, read[0].Data);
+        Assert.Equal(new byte[] { 0xBB, 0xCC }, read[1].Data);
+        Assert.Equal(new byte[] { 100, 101, 102 }, read[2].Data);
+        Assert.False(read[3].Ok);
+
+        var many = Enumerable.Range(0, 45).Select(i => new S7Item(Area.DB, 1, i * 9, 2)).ToList();
+        many.Add(new S7Item(Area.TM, 0, 4, 2));
+        var values = await c.ReadMultiVarsAsync(many);
+        for (var i = 0; i < 45; i++)
+        {
+            Assert.Equal(new[] { (byte)(i * 9), (byte)(i * 9 + 1) }, values[i]);
+        }
+        Assert.Equal(4, values[45].Length);
+        await c.WriteMultiVarsAsync([new S7WriteItem(Area.DB, 3, 30, [1, 2]), new S7WriteItem(Area.DB, 3, 40, [3])]);
+        Assert.Equal(new byte[] { 1, 2 }, await c.DbReadAsync(3, 30, 2));
+    }
+
+    [Fact]
+    public async Task Tags()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        await c.WriteTagAsync("DB3.DBW60:INT", [new TagScalar.Int(-1234)]);
+        Assert.Equal(new TagScalar.Int(-1234), (await c.ReadTagAsync("DB3.DBW60:INT"))[0]);
+        await c.WriteTagAsync("DB3.DBX62.3:BOOL", [new TagScalar.Bool(true)]);
+        var tags = await c.ReadTagsAsync([S7.Tags.TagAddress.Parse("DB3.DBX62.3:BOOL"), S7.Tags.TagAddress.Parse("DB1.DBB5:BYTE")]);
+        Assert.Equal(new TagScalar.Bool(true), tags[0][0]);
+        Assert.Equal(5, (int)((TagScalar.Nat)tags[1][0]).Value);
+    }
+
+    [Fact]
+    public async Task ARefusedReadKeepsTheConnection()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        await Assert.ThrowsAsync<S7ProtocolException>(() => c.DbReadAsync(999, 0, 4));
+        Assert.Single(await c.DbReadAsync(1, 0, 1));
+    }
+
+    [Fact]
+    public async Task SystemStatusLists()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        Assert.NotEmpty(await c.ReadSzlListAsync());
+        Assert.True((await c.ReadSzlAsync(0x0424)).RecordCount >= 1);
+        Assert.NotEmpty((await c.GetCpuInfoAsync()).ModuleTypeName);
+        Assert.NotEmpty((await c.GetOrderCodeAsync()).Code);
+        Assert.Equal(480, (await c.GetCpInfoAsync()).MaxPduLength);
+        await c.GetProtectionAsync();
+        await c.GetCpuStateAsync();
+    }
+
+    [Fact]
+    public async Task Clock()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        var now = await c.GetPlcDateTimeAsync();
+        Assert.InRange(now.Year, 2000, 2099);
+        await c.SetPlcDateTimeAsync(new DateTime(2024, 2, 29, 13, 14, 15, 160));
+        await c.SetPlcSystemDateTimeAsync();
+    }
+
+    [Fact]
+    public async Task Blocks()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        Assert.True((await c.ListBlocksAsync()).DB >= 3);
+        Assert.Contains(await c.ListBlocksOfTypeAsync(BlockType.DB), e => e.Number == 1);
+        Assert.Equal(1, (await c.GetBlockInfoAsync(BlockType.DB, 1)).Number);
+    }
+
+    [Fact]
+    public async Task UploadAndDownload()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        Assert.True((await c.FullUploadAsync(BlockType.DB, 1)).Length >= 36);
+        Assert.Equal(Enumerable.Range(0, 1024).Select(i => (byte)i).ToArray(), await c.UploadAsync(1));
+        var block = Enumerable.Range(0, 100).Select(i => (byte)(200 - i)).ToArray();
+        await c.DownloadAsync(block, 2);
+        Assert.Equal(block, await c.DbReadAsync(2, 0, 100));
+    }
+
+    [Fact]
+    public async Task ControlAndPassword()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        await c.PlcStopAsync();
+        Assert.Equal(CpuStatus.Stop, await c.GetCpuStateAsync());
+        await c.PlcHotStartAsync();
+        Assert.Equal(CpuStatus.Run, await c.GetCpuStateAsync());
+        await c.PlcColdStartAsync();
+        await c.CompressAsync();
+        await c.CopyRamToRomAsync();
+        await c.SetSessionPasswordAsync("secret");
+        await c.ClearSessionPasswordAsync();
+    }
+}
