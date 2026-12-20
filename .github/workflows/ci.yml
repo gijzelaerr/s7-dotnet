@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - run: dotnet build S7.slnx -c Release
+      - run: dotnet test S7.slnx -c Release --no-build
+      - run: dotnet format S7.slnx --verify-no-changes
+        if: runner.os == 'Linux'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Fetch the conformance corpus at CORPUS_PIN
+        run: |
+          git clone --quiet https://github.com/gijzelaerr/s7-lean .corpus
+          git -C .corpus checkout --quiet "$(cat CORPUS_PIN)"
+      - name: The decoder oracle passes the conformance corpus
+        run: |
+          python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" \
+            tools/S7.Oracle/bin/Release/net8.0/s7-dotnet-decode${{ runner.os == 'Windows' && '.exe' || '' }}

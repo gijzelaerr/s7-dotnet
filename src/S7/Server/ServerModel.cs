@@ -436,33 +436,33 @@ public static class ServerModel
         switch (id)
         {
             case 0x001C:
-            {
-                var d = new byte[210];
-                Place(d, 6, PadTo(24, 0, Ascii("SNAP7-SERVER")));
-                Place(d, 40, PadTo(24, 0, Ascii("CPU 315-2 PN/DP")));
-                Place(d, 108, PadTo(26, 0, Ascii("Original Siemens Equipment")));
-                Place(d, 142, PadTo(24, 0, Ascii("S C-C2UR28922012")));
-                Place(d, 176, PadTo(32, 0, Ascii("CPU 315-2 PN/DP")));
-                return d;
-            }
+                {
+                    var d = new byte[210];
+                    Place(d, 6, PadTo(24, 0, Ascii("SNAP7-SERVER")));
+                    Place(d, 40, PadTo(24, 0, Ascii("CPU 315-2 PN/DP")));
+                    Place(d, 108, PadTo(26, 0, Ascii("Original Siemens Equipment")));
+                    Place(d, 142, PadTo(24, 0, Ascii("S C-C2UR28922012")));
+                    Place(d, 176, PadTo(32, 0, Ascii("CPU 315-2 PN/DP")));
+                    return d;
+                }
             case 0x0011:
-            {
-                var mlfb = PadTo(20, 0x20, Ascii("6ES7 315-2EH14-0AB0"));
-                return [.. Be16(28), .. Be16(3), .. Be16(1), .. mlfb, 0, 0, 0, 1, 0, 0, .. Be16(6), .. mlfb, 0, 0, 0, 1, 0, 0,
+                {
+                    var mlfb = PadTo(20, 0x20, Ascii("6ES7 315-2EH14-0AB0"));
+                    return [.. Be16(28), .. Be16(3), .. Be16(1), .. mlfb, 0, 0, 0, 1, 0, 0, .. Be16(6), .. mlfb, 0, 0, 0, 1, 0, 0,
                     .. Be16(7), .. Enumerable.Repeat((byte)0x20, 20), 0, 0, 0x56, 3, 3, 0];
-            }
+                }
             case 0x0131:
-            {
-                var record = PadTo(40, 0, [.. Be16(1), .. Be16(480), .. Be16(32), .. Be32(12), .. Be32(12)]);
-                return [.. Be16(40), .. Be16(1), .. record];
-            }
+                {
+                    var record = PadTo(40, 0, [.. Be16(1), .. Be16(480), .. Be16(32), .. Be32(12), .. Be32(12)]);
+                    return [.. Be16(40), .. Be16(1), .. record];
+                }
             case 0x0232:
                 return [.. Be16(12), .. Be16(1), .. Be16(4), .. Be16(1), 0, 0, 0, 0, 0, 0, 0, 0];
             case 0x0424:
-            {
-                var ev = cpu == 8 ? 0x4302 : cpu == 4 ? 0x4304 : 0;
-                return [.. Be16(20), .. Be16(1), .. Be16(ev), 0xFF, cpu, .. new byte[16]];
-            }
+                {
+                    var ev = cpu == 8 ? 0x4302 : cpu == 4 ? 0x4304 : 0;
+                    return [.. Be16(20), .. Be16(1), .. Be16(ev), 0xFF, cpu, .. new byte[16]];
+                }
             case 0x0000:
                 return [0x00, 0x00, 0x00, 0x11, 0x00, 0x1C, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24];
             default:
@@ -585,15 +585,15 @@ public static class ServerModel
                     _ => (0x8104, null),
                 };
             case 4:
-            {
-                if (raw is null)
                 {
-                    return (0x8000, null);
+                    if (raw is null)
+                    {
+                        return (0x8000, null);
+                    }
+                    var (id, index) = raw.Length >= 4 ? (Val16(raw[0], raw[1]), Val16(raw[2], raw[3])) : (0, 0);
+                    var d = SzlData(cpu, id);
+                    return d is null ? (0x8104, null) : (0, [.. Be16(id), .. Be16(index), .. d]);
                 }
-                var (id, index) = raw.Length >= 4 ? (Val16(raw[0], raw[1]), Val16(raw[2], raw[3])) : (0, 0);
-                var d = SzlData(cpu, id);
-                return d is null ? (0x8104, null) : (0, [.. Be16(id), .. Be16(index), .. d]);
-            }
             case 7:
                 if (sub == 1)
                 {
@@ -748,37 +748,37 @@ public static class ServerModel
         switch (d.Phase)
         {
             case DownloadPhase.Finish:
-            {
-                if (parameters is not [0x1C] || data.Length != 0 || Lookup(s.Areas, 0x84, d.BlockNum) is null
-                    || d.Data.Length != d.MaxSize)
                 {
-                    return Reject();
+                    if (parameters is not [0x1C] || data.Length != 0 || Lookup(s.Areas, 0x84, d.BlockNum) is null
+                        || d.Data.Length != d.MaxSize)
+                    {
+                        return Reject();
+                    }
+                    foreach (var a in s.Areas.Where(a => a.Code == 0x84 && a.Index == d.BlockNum))
+                    {
+                        a.Data = ReplaceAt(a.Data, 0, d.Data);
+                    }
+                    s.Download = null;
+                    return null;
                 }
-                foreach (var a in s.Areas.Where(a => a.Code == 0x84 && a.Index == d.BlockNum))
-                {
-                    a.Data = ReplaceAt(a.Data, 0, d.Data);
-                }
-                s.Download = null;
-                return null;
-            }
             case DownloadPhase.Fragment:
-            {
-                if (parameters is not [0x1B, var more] || data.Length < 4)
                 {
-                    return Reject();
+                    if (parameters is not [0x1B, var more] || data.Length < 4)
+                    {
+                        return Reject();
+                    }
+                    var payload = data[4..];
+                    long size = d.Data.Length + payload.Length;
+                    if (more > 1 || Val16(data[2], data[3]) != 0xFB || Val16(data[0], data[1]) != payload.Length || payload.Length > 462
+                        || size > d.MaxSize || (more == 0) != (size == d.MaxSize) || (payload.Length == 0 && more == 1))
+                    {
+                        return Reject();
+                    }
+                    var next = d with { Data = [.. d.Data, .. payload], Phase = more == 0 ? DownloadPhase.Finish : DownloadPhase.Fragment };
+                    var (req, after) = ServiceRequest(next, next.Phase == DownloadPhase.Finish ? (byte)0x1C : (byte)0x1B);
+                    s.Download = after;
+                    return req;
                 }
-                var payload = data[4..];
-                long size = d.Data.Length + payload.Length;
-                if (more > 1 || Val16(data[2], data[3]) != 0xFB || Val16(data[0], data[1]) != payload.Length || payload.Length > 462
-                    || size > d.MaxSize || (more == 0) != (size == d.MaxSize) || (payload.Length == 0 && more == 1))
-                {
-                    return Reject();
-                }
-                var next = d with { Data = [.. d.Data, .. payload], Phase = more == 0 ? DownloadPhase.Finish : DownloadPhase.Fragment };
-                var (req, after) = ServiceRequest(next, next.Phase == DownloadPhase.Finish ? (byte)0x1C : (byte)0x1B);
-                s.Download = after;
-                return req;
-            }
             default:
                 return Reject();
         }

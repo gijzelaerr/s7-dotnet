@@ -43,10 +43,32 @@ public sealed record Tag
 
     internal static readonly Dictionary<string, int> TypeSize = new()
     {
-        ["BOOL"] = 1, ["BYTE"] = 1, ["SINT"] = 1, ["USINT"] = 1, ["CHAR"] = 1, ["INT"] = 2, ["UINT"] = 2, ["WORD"] = 2,
-        ["WCHAR"] = 2, ["DATE"] = 2, ["S5TIME"] = 2, ["DINT"] = 4, ["UDINT"] = 4, ["DWORD"] = 4, ["REAL"] = 4, ["TIME"] = 4,
-        ["TOD"] = 4, ["LINT"] = 8, ["ULINT"] = 8, ["LWORD"] = 8, ["LREAL"] = 8, ["LTIME"] = 8, ["LTOD"] = 8, ["LDT"] = 8,
-        ["DT"] = 8, ["DTL"] = 12,
+        ["BOOL"] = 1,
+        ["BYTE"] = 1,
+        ["SINT"] = 1,
+        ["USINT"] = 1,
+        ["CHAR"] = 1,
+        ["INT"] = 2,
+        ["UINT"] = 2,
+        ["WORD"] = 2,
+        ["WCHAR"] = 2,
+        ["DATE"] = 2,
+        ["S5TIME"] = 2,
+        ["DINT"] = 4,
+        ["UDINT"] = 4,
+        ["DWORD"] = 4,
+        ["REAL"] = 4,
+        ["TIME"] = 4,
+        ["TOD"] = 4,
+        ["LINT"] = 8,
+        ["ULINT"] = 8,
+        ["LWORD"] = 8,
+        ["LREAL"] = 8,
+        ["LTIME"] = 8,
+        ["LTOD"] = 8,
+        ["LDT"] = 8,
+        ["DT"] = 8,
+        ["DTL"] = 12,
     };
 
     /// <summary>A string type's kind (STRING, WSTRING, FSTRING) and length, or null.</summary>
@@ -249,8 +271,20 @@ public static class TagAddress
 
     private static readonly Dictionary<string, string> TypeToNodeS7 = new()
     {
-        ["BOOL"] = "X", ["BYTE"] = "B", ["CHAR"] = "C", ["SINT"] = "SINT", ["USINT"] = "USINT", ["INT"] = "I", ["WORD"] = "W",
-        ["DINT"] = "DI", ["DWORD"] = "DW", ["REAL"] = "R", ["LREAL"] = "LR", ["LINT"] = "LI", ["ULINT"] = "ULI", ["LWORD"] = "LW",
+        ["BOOL"] = "X",
+        ["BYTE"] = "B",
+        ["CHAR"] = "C",
+        ["SINT"] = "SINT",
+        ["USINT"] = "USINT",
+        ["INT"] = "I",
+        ["WORD"] = "W",
+        ["DINT"] = "DI",
+        ["DWORD"] = "DW",
+        ["REAL"] = "R",
+        ["LREAL"] = "LR",
+        ["LINT"] = "LI",
+        ["ULINT"] = "ULI",
+        ["LWORD"] = "LW",
     };
 
     private static (string, long, long) NodeS7Type(string typecode, string? trailing)
