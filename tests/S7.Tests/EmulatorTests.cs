@@ -170,8 +170,9 @@ public abstract class ClientTests
         Assert.Equal(new byte[] { 0x80 }, await c.EbReadAsync(20, 1));
         await Assert.ThrowsAsync<ArgumentException>(() => c.ForceBitAsync(Area.DB, 0, 0, true));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => c.ForceBitAsync(Area.PA, 0, 8, true));
-        // Neither emulator serves SZL 0x0025: the table is empty, and the connection stays usable.
-        Assert.Empty(await c.ReadForceTableAsync());
+        // Neither emulator serves SZL 0x0025, like an S7-1200/1500: the refusal is an error, and the connection stays
+        // usable.
+        await Assert.ThrowsAsync<S7ProtocolException>(() => c.ReadProcessImagePartitionsAsync());
         Assert.Equal(new byte[] { 0x01 }, await c.AbReadAsync(20, 1));
     }
 

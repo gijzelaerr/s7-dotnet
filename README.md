@@ -38,8 +38,8 @@ CpuStatus state = await client.GetCpuStateAsync();
 
 Every operation also has a blocking form (`client.DbRead(1, 0, 4)`). Typed DB access
 (`DbReadIntAsync`, `DbWriteRealAsync`, `DbReadStringAsync`, ...) and process-image forcing
-(`ForceBitAsync`, `CancelForceAsync`, `ReadForceTableAsync`) follow python-snap7's `db_read_*`,
-`db_write_*`, `force_bit`, `cancel_force` and `read_force_table`.
+(`ForceBitAsync`, `CancelForceAsync`) and process image partitions (`ReadProcessImagePartitionsAsync`, SZL 0x0025)
+follow python-snap7's `db_read_*`, `db_write_*`, `force_bit`, `cancel_force` and `read_process_image_partitions`.
 
 `tools/S7.Cli` builds `s7-cli`, the command-line tool of s7-lean's CLI contract
 ([docs/CLI.md](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)). It is read-only unless

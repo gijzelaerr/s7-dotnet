@@ -7,12 +7,16 @@ namespace S7.Tests;
 public class PduTests
 {
     [Fact]
-    public void ForceTableEntries()
+    public void ProcessImagePartitionRecords()
     {
-        // python-snap7's _parse_force_szl: 8-byte entries, a short tail ignored.
-        Assert.Empty(S7Client.ParseForceTable([]));
-        var entries = S7Client.ParseForceTable(Convert.FromHexString("0081000203010000" + "0082001000000000" + "00810002"));
-        Assert.Equal([new ForceEntry(0x81, 2, 3, true), new ForceEntry(0x82, 16, 0, false)], entries);
+        // LENTHDR 4, N_DR 2; the reserved byte (AA) and the trailing FF are not read.
+        var records = S7Client.ParseProcessImagePartitions(Convert.FromHexString("00040002" + "00030100" + "030C3DAA" + "FF"));
+        Assert.Equal([new ProcessImagePartition(0, 3, 1), new ProcessImagePartition(3, 0x0C, 61)], records);
+        Assert.Empty(S7Client.ParseProcessImagePartitions(Convert.FromHexString("00040000")));
+        foreach (var bad in new[] { "", "000400", "000800010000000000000000", "0004000200000000", "00040001000000" })
+        {
+            Assert.Throws<S7ProtocolException>(() => S7Client.ParseProcessImagePartitions(Convert.FromHexString(bad)));
+        }
     }
 
     [Fact]

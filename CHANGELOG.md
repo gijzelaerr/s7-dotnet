@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Breaking: `ReadForceTableAsync`, `ReadForceTable`, `ParseForceTable` and `ForceEntry` are gone. SZL 0x0025 is not a
+  force table: Siemens defines it as the assignment of process image partitions to OBs, with 4-byte records, and no
+  S7 CPU reports forced bits through an SZL. `ReadProcessImagePartitionsAsync(ob)` (SZL 0x0025, or 0x0225 for one
+  OB), its blocking form and `ParseProcessImagePartitions` read it as python-snap7's `read_process_image_partitions`
+  does, and throw `S7ProtocolException` when the CPU refuses it, as S7-1200 and S7-1500 CPUs do.
 - Native Snap7 features: `S7Client.ExecTime` (the last area or multi-item read or write, as `Cli_GetExecTime`) and
   `S7Pdu.DecodePgBlockInfo` (an uploaded block's info without a PLC, as `Cli_GetPgBlockInfo`). The client's `*Async`
   methods already cover Snap7's asynchronous calls.
