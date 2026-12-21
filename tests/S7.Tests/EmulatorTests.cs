@@ -101,6 +101,81 @@ public abstract class ClientTests
     }
 
     [Fact]
+    public async Task TypedDbAccess()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        // DB1 holds bytes(range(256)): 0x10 0x11 0x12 0x13 at 16.
+        Assert.Equal(0x1011, await c.DbReadWordAsync(1, 16));
+        Assert.Equal(0x10111213u, await c.DbReadDWordAsync(1, 16));
+        Assert.Equal(-257, await c.DbReadIntAsync(1, 0xFE));
+        Assert.True(await c.DbReadBoolAsync(1, 3, 0));
+        Assert.False(await c.DbReadBoolAsync(1, 3, 2));
+
+        await c.DbWriteByteAsync(2, 5000, 0xAB);
+        Assert.Equal(0xAB, await c.DbReadByteAsync(2, 5000));
+        await c.DbWriteBoolAsync(2, 5000, 2, true);
+        await c.DbWriteBoolAsync(2, 5000, 0, false);
+        Assert.Equal(0xAE, await c.DbReadByteAsync(2, 5000));
+        await c.DbWriteIntAsync(2, 5002, -2);
+        Assert.Equal(new byte[] { 0xFF, 0xFE }, await c.DbReadAsync(2, 5002, 2));
+        Assert.Equal(-2, await c.DbReadIntAsync(2, 5002));
+        Assert.Equal(0xFFFE, await c.DbReadUIntAsync(2, 5002));
+        await c.DbWriteUIntAsync(2, 5004, 65535);
+        Assert.Equal(65535, await c.DbReadWordAsync(2, 5004));
+        await c.DbWriteDIntAsync(2, 5008, int.MinValue);
+        Assert.Equal(int.MinValue, await c.DbReadDIntAsync(2, 5008));
+        Assert.Equal(0x80000000u, await c.DbReadUDIntAsync(2, 5008));
+        await c.DbWriteDWordAsync(2, 5012, 0xDEADBEEF);
+        Assert.Equal(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }, await c.DbReadAsync(2, 5012, 4));
+        await c.DbWriteRealAsync(2, 5016, 3.14159274f);
+        Assert.Equal(new byte[] { 0x40, 0x49, 0x0F, 0xDB }, await c.DbReadAsync(2, 5016, 4));
+        Assert.Equal(3.14159274f, await c.DbReadRealAsync(2, 5016));
+        await c.DbWriteLRealAsync(2, 5020, -1.5);
+        Assert.Equal(-1.5, await c.DbReadLRealAsync(2, 5020));
+
+        await c.DbWriteStringAsync(2, 5100, "héllo", 10);
+        Assert.Equal(new byte[] { 10, 5, (byte)'h', 0xE9, (byte)'l', (byte)'l', (byte)'o', 32, 32, 32, 32, 32 },
+            await c.DbReadAsync(2, 5100, 12));
+        Assert.Equal("héllo", await c.DbReadStringAsync(2, 5100));
+        await c.DbWriteWStringAsync(2, 5200, "ΩK", 4);
+        Assert.Equal(new byte[] { 0, 4, 0, 2, 0x03, 0xA9, 0, (byte)'K', 0, 0, 0, 0 }, await c.DbReadAsync(2, 5200, 12));
+        Assert.Equal("ΩK", await c.DbReadWStringAsync(2, 5200));
+
+        Assert.Equal(-2, c.DbReadInt(2, 5002));
+        c.DbWriteBool(2, 5000, 7, true);
+        Assert.True(c.DbReadBool(2, 5000, 7));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => c.DbReadBoolAsync(2, 5000, 8));
+        await Assert.ThrowsAsync<ArgumentException>(() => c.DbWriteStringAsync(2, 5100, "too long", 3));
+    }
+
+    [Fact]
+    public async Task ForcingTheProcessImage()
+    {
+        await using var c = await ConnectAsync();
+        if (c is null)
+        {
+            return;
+        }
+        await c.AbWriteAsync(20, [0x00]);
+        await c.ForceBitAsync(Area.PA, 20, 3, true);
+        await c.ForceBitAsync(Area.PA, 20, 0, true);
+        Assert.Equal(new byte[] { 0x09 }, await c.AbReadAsync(20, 1));
+        await c.CancelForceAsync(Area.PA, 20, 3);
+        Assert.Equal(new byte[] { 0x01 }, await c.AbReadAsync(20, 1));
+        c.ForceBit(Area.PE, 20, 7, true);
+        Assert.Equal(new byte[] { 0x80 }, await c.EbReadAsync(20, 1));
+        await Assert.ThrowsAsync<ArgumentException>(() => c.ForceBitAsync(Area.DB, 0, 0, true));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => c.ForceBitAsync(Area.PA, 0, 8, true));
+        // Neither emulator serves SZL 0x0025: the table is empty, and the connection stays usable.
+        Assert.Empty(await c.ReadForceTableAsync());
+        Assert.Equal(new byte[] { 0x01 }, await c.AbReadAsync(20, 1));
+    }
+
+    [Fact]
     public async Task EveryAreaReadsBackWhatWasWritten()
     {
         await using var c = await ConnectAsync();
