@@ -16,11 +16,12 @@ conformance corpus of [s7-lean](https://github.com/gijzelaerr/s7-lean).
 
 ## Install
 
-Not on NuGet yet. Build from source:
-
 ```console
-dotnet build S7.slnx -c Release
+dotnet add package Gijzelaerr.S7
 ```
+
+Or build from source with `dotnet build S7.slnx -c Release`. See [docs/releasing.md](docs/releasing.md)
+for how releases are published.
 
 ## Quick start
 
