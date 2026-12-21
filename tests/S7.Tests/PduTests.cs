@@ -7,6 +7,31 @@ namespace S7.Tests;
 public class PduTests
 {
     [Fact]
+    public void ForceTableEntries()
+    {
+        // python-snap7's _parse_force_szl: 8-byte entries, a short tail ignored.
+        Assert.Empty(S7Client.ParseForceTable([]));
+        var entries = S7Client.ParseForceTable(Convert.FromHexString("0081000203010000" + "0082001000000000" + "00810002"));
+        Assert.Equal([new ForceEntry(0x81, 2, 3, true), new ForceEntry(0x82, 16, 0, false)], entries);
+    }
+
+    [Fact]
+    public void StringCodecs()
+    {
+        // python-snap7's set_string pads with spaces; set_wstring with zeros.
+        Assert.Equal(Convert.FromHexString("0402616220202020"[..12]), S7Client.EncodeString("ab", 4));
+        Assert.Equal("ab", S7Client.DecodeString(Convert.FromHexString("040261622020")));
+        Assert.Throws<S7Exception>(() => S7Client.DecodeString(Convert.FromHexString("0205616263")));
+        Assert.Throws<S7Exception>(() => S7Client.DecodeString(Convert.FromHexString("050361")));
+        Assert.Throws<ArgumentOutOfRangeException>(() => S7Client.EncodeString("a", 255));
+        Assert.Throws<ArgumentException>(() => S7Client.EncodeString("Ω", 4));
+        Assert.Equal(Convert.FromHexString("000300010041" + "00000000"), S7Client.EncodeWString("A", 3));
+        Assert.Equal("A", S7Client.DecodeWString(Convert.FromHexString("0003000100410000")));
+        Assert.Throws<S7Exception>(() => S7Client.DecodeWString(Convert.FromHexString("00010002")));
+        Assert.Throws<ArgumentException>(() => S7Client.EncodeWString("😀", 4));
+    }
+
+    [Fact]
     public void SetupCommunicationIsByteExact()
     {
         Assert.Equal("32010000000100080000f0000001000101e0", Hex.Of(S7Pdu.EncodeSetupCommunication(1)));

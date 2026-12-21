@@ -36,7 +36,19 @@ var value = await client.ReadTagAsync("DB1.DBW10:INT");   // PLC4X or nodeS7 tag
 CpuStatus state = await client.GetCpuStateAsync();
 ```
 
-Every operation also has a blocking form (`client.DbRead(1, 0, 4)`).
+Every operation also has a blocking form (`client.DbRead(1, 0, 4)`). Typed DB access
+(`DbReadIntAsync`, `DbWriteRealAsync`, `DbReadStringAsync`, ...) and process-image forcing
+(`ForceBitAsync`, `CancelForceAsync`, `ReadForceTableAsync`) follow python-snap7's `db_read_*`,
+`db_write_*`, `force_bit`, `cancel_force` and `read_force_table`.
+
+`tools/S7.Cli` builds `s7-cli`, the command-line tool of s7-lean's CLI contract
+([docs/CLI.md](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)). It is read-only unless
+`--allow-write` is given:
+
+```console
+s7-cli --host 192.168.0.1 --slot 1 read db 1 0 --as i16
+s7-cli --host 192.168.0.1 --slot 1 state
+```
 
 | Namespace | What it has |
 |---|---|
@@ -59,6 +71,7 @@ python-snap7; where they differ, the s7-lean model decides (see the conformance 
 - `python integration/run.py`: the client and partner against python-snap7's emulator and partner
   (install python-snap7 at the commit in `SNAP7_PIN`).
 - `python integration/python_client.py`: python-snap7's client against this library's server.
+- `python integration/cli.py`: `s7-cli` against s7-lean's CLI contract, on python-snap7's emulator.
 - `tools/S7.Oracle` builds `s7-dotnet-decode`, the decoder oracle for s7-lean's conformance corpus.
   CI checks it against every corpus kind in `CORPUS_KINDS` at the s7-lean commit in `CORPUS_PIN`:
 

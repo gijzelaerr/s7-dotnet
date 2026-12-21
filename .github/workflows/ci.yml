@@ -73,3 +73,7 @@ jobs:
         run: python integration/run.py
       - name: python-snap7's client against the .NET server
         run: python integration/python_client.py
+      - name: s7-cli against s7-lean's CLI contract
+        run: |
+          dotnet build tools/S7.Cli/S7.Cli.csproj -c Release
+          python integration/cli.py
