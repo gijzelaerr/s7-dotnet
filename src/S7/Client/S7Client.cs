@@ -227,6 +227,44 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
             return (reference, await ExchangeAsync(reference, request, cancellationToken).ConfigureAwait(false));
         }, cancellationToken);
 
+    private long _execTicks;
+
+    /// <summary>
+    /// How long the last area or multi-item read or write took (native Snap7's <c>Cli_GetExecTime</c>); zero before
+    /// the first.
+    /// </summary>
+    public TimeSpan ExecTime => TimeSpan.FromTicks(Interlocked.Read(ref _execTicks));
+
+    private async Task<T> TimedAsync<T>(Func<Task<T>> body)
+    {
+        var began = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            return await body().ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _execTicks, System.Diagnostics.Stopwatch.GetElapsedTime(began).Ticks);
+        }
+    }
+
+    /// <summary>
+    /// Read <paramref name="size"/> elements of an area in as many requests as the PDU length needs (python-snap7's
+    /// <c>read_area</c>). BIT items are read one bit per request and returned one byte per bit.
+    /// </summary>
+    public Task<byte[]> ReadAreaAsync(Area area, int dbNumber, int start, int size, WordLen? wordLen = null,
+        CancellationToken cancellationToken = default) =>
+        TimedAsync(() => ReadAreaUntimedAsync(area, dbNumber, start, size, wordLen, cancellationToken));
+
+    /// <summary>Write to an area in as many requests as the PDU length needs (python-snap7's <c>write_area</c>).</summary>
+    public Task WriteAreaAsync(Area area, int dbNumber, int start, byte[] data, WordLen? wordLen = null,
+        CancellationToken cancellationToken = default) =>
+        TimedAsync(async () =>
+        {
+            await WriteAreaUntimedAsync(area, dbNumber, start, data, wordLen, cancellationToken).ConfigureAwait(false);
+            return true;
+        });
+
     /// <summary>Send a raw S7 PDU and return the next PDU received (python-snap7's <c>iso_exchange_buffer</c>).</summary>
     public Task<byte[]> ExchangePduAsync(byte[] pdu, CancellationToken cancellationToken = default) =>
         LockedAsync(async () =>
@@ -272,8 +310,8 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     /// Read <paramref name="size"/> elements of an area in as many requests as the PDU length needs (python-snap7's
     /// <c>read_area</c>). BIT items are read one bit per request and returned one byte per bit.
     /// </summary>
-    public async Task<byte[]> ReadAreaAsync(Area area, int dbNumber, int start, int size, WordLen? wordLen = null,
-        CancellationToken cancellationToken = default)
+    private async Task<byte[]> ReadAreaUntimedAsync(Area area, int dbNumber, int start, int size, WordLen? wordLen,
+        CancellationToken cancellationToken)
     {
         var wl = wordLen ?? S7Item.DefaultWordLen(area);
         S7Pdu.CheckAddressRange(start, wl, size);
@@ -296,8 +334,8 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     }
 
     /// <summary>Write to an area in as many requests as the PDU length needs (python-snap7's <c>write_area</c>).</summary>
-    public async Task WriteAreaAsync(Area area, int dbNumber, int start, byte[] data, WordLen? wordLen = null,
-        CancellationToken cancellationToken = default)
+    private async Task WriteAreaUntimedAsync(Area area, int dbNumber, int start, byte[] data, WordLen? wordLen,
+        CancellationToken cancellationToken)
     {
         var wl = wordLen ?? S7Item.DefaultWordLen(area);
         var size = S7Pdu.ElementSize(wl);
@@ -405,7 +443,7 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     /// Read several ranges (python-snap7's <c>read_multi_vars</c> on dictionaries): byte ranges are merged and packed into
     /// multi-item requests by the read optimizer, timers and counters are read one by one. Throws on any failed item.
     /// </summary>
-    public async Task<byte[][]> ReadMultiVarsAsync(IReadOnlyList<S7Item> items, CancellationToken cancellationToken = default)
+    private async Task<byte[][]> ReadMultiVarsUntimedAsync(IReadOnlyList<S7Item> items, CancellationToken cancellationToken)
     {
         var results = new byte[items.Count][];
         var byteIndices = Enumerable.Range(0, items.Count).Where(i => items[i].Area is not (Area.CT or Area.TM)).ToList();
@@ -452,8 +490,22 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
         return results;
     }
 
+    /// <summary>
+    /// Read several ranges (python-snap7's <c>read_multi_vars</c> on dictionaries): byte ranges are merged and packed into
+    /// multi-item requests by the read optimizer, timers and counters are read one by one. Throws on any failed item.
+    /// </summary>
+    public Task<byte[][]> ReadMultiVarsAsync(IReadOnlyList<S7Item> items, CancellationToken cancellationToken = default) =>
+        TimedAsync(() => ReadMultiVarsUntimedAsync(items, cancellationToken));
+
     /// <summary>Write several ranges, one after the other (python-snap7's <c>write_multi_vars</c>).</summary>
-    public async Task WriteMultiVarsAsync(IReadOnlyList<S7WriteItem> items, CancellationToken cancellationToken = default)
+    public Task WriteMultiVarsAsync(IReadOnlyList<S7WriteItem> items, CancellationToken cancellationToken = default) =>
+        TimedAsync(async () =>
+        {
+            await WriteMultiVarsUntimedAsync(items, cancellationToken).ConfigureAwait(false);
+            return true;
+        });
+
+    private async Task WriteMultiVarsUntimedAsync(IReadOnlyList<S7WriteItem> items, CancellationToken cancellationToken)
     {
         if (items.Count > MaxVars)
         {

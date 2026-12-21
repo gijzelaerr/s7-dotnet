@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Native Snap7 features: `S7Client.ExecTime` (the last area or multi-item read or write, as `Cli_GetExecTime`) and
+  `S7Pdu.DecodePgBlockInfo` (an uploaded block's info without a PLC, as `Cli_GetPgBlockInfo`). The client's `*Async`
+  methods already cover Snap7's asynchronous calls.
+- Server: Snap7's event set and queue (`SetEventsCallback`, `SetReadEventsCallback`, `TryPickEvent`, `ClearEvents`,
+  `SrvEvent.Text`), event and log masks (`GetMask`, `SetMask`), per-area `LockArea`/`UnlockArea` (requests to other
+  areas go on), `SetRwAreaCallback` and `MaxClients`. `ClientEvent` and `LockAsync` are unchanged.
 - Server: SZL 0x0000 lists its IDs with the SZL header and SZL 0x00A0 returns one diagnostic buffer entry, as
   native Snap7's client expects.
 - Server: an uploaded block ends with Snap7's 56-byte footer, so Snap7's `Cli_GetPgBlockInfo` and `Cli_Download`

@@ -628,6 +628,37 @@ public static class S7Pdu
             FixedAscii(p.Slice(58, 8)), p[66], W(68));
     }
 
+    /// <summary>
+    /// The block info of a whole block as a full upload returns it, without a PLC (native Snap7's
+    /// <c>Cli_GetPgBlockInfo</c>): the 36-byte compact header, whose load size must equal the block's length, the MC7
+    /// code and the 56-byte footer with the author, family and name. <c>BlockType</c> and <c>SubBlockType</c> are both
+    /// the header's sub-block type (0x0A for a DB), as Snap7 reports it; the checksum and version are 0, as Snap7
+    /// leaves them; the dates are the header's raw six bytes.
+    /// </summary>
+    /// <exception cref="S7ProtocolException">The bytes are not a whole block.</exception>
+    public static BlockInfo DecodePgBlockInfo(ReadOnlySpan<byte> block)
+    {
+        if (block.Length < 36)
+        {
+            throw new S7ProtocolException($"a block has a 36-byte header: {block.Length} bytes");
+        }
+        var load = (uint)(block[8] << 24 | block[9] << 16 | block[10] << 8 | block[11]);
+        if (load != block.Length)
+        {
+            throw new S7ProtocolException($"block header gives a load size of {load} for {block.Length} bytes");
+        }
+        int W(ReadOnlySpan<byte> b, int o) => b[o] << 8 | b[o + 1];
+        var mc7 = W(block, 34);
+        if (36 + mc7 + 56 > block.Length)
+        {
+            throw new S7ProtocolException($"MC7 code of {mc7} bytes leaves no room for the footer");
+        }
+        var footer = block[^56..];
+        return new BlockInfo(block[5], block[5], block[3], block[4], W(block, 6), load, W(block, 28), W(block, 32), mc7,
+            block[16..22].ToArray(), block[22..28].ToArray(), FixedAscii(footer.Slice(20, 8)), FixedAscii(footer.Slice(28, 8)),
+            FixedAscii(footer.Slice(36, 8)), 0, 0);
+    }
+
     // ---- clock ----
 
     private static int Bcd(byte value)

@@ -50,6 +50,25 @@ internal enum DownloadPhase
 /// <summary>A download in progress; <c>Mc7</c> is the MC7 size the request declared.</summary>
 internal sealed record DownloadContext(long BlockNum, byte[] Data, long MaxSize, long Mc7, DownloadPhase Phase, int Sequence);
 
+/// <summary>
+/// One item a client read or wrote, or tried to: the wire area code, the DB number (0 for the other areas), the first
+/// byte, the bit of a BIT item, the size in bytes, the word length and the item's return code (0xFF: success).
+/// </summary>
+public sealed record SrvAccess(bool Write, byte Area, long Index, long Start, int Bit, int Size, byte WordLen, byte Result);
+
+/// <summary>The calls the job handling makes for each read or write item.</summary>
+internal interface IItemHooks
+{
+    /// <summary>Whether <see cref="Rw"/> serves the items instead of the registered areas.</summary>
+    bool ServesItems { get; }
+
+    /// <summary>Serves an item instead of the areas; false answers "object does not exist".</summary>
+    bool Rw(SrvAccess access, byte[] data);
+
+    /// <summary>Sees each answered item.</summary>
+    void After(SrvAccess access);
+}
+
 /// <summary>The server's state for one client: CPU state (0 unknown, 4 STOP, 8 RUN), areas, upload and download.</summary>
 public sealed class ServerState
 {
@@ -66,6 +85,8 @@ public sealed class ServerState
     /// <summary>The registered areas.</summary>
     public List<ServerArea> Areas { get; }
 
+    internal IItemHooks? Hooks { get; set; }
+
     internal UploadContext? Upload { get; set; }
 
     internal DownloadContext? Download { get; set; }
@@ -81,7 +102,71 @@ public sealed class ServerState
 /// <summary>The job handling of python-snap7's server, one PDU at a time.</summary>
 public static class ServerModel
 {
-    private sealed record Spec(byte WordLen, int Count, long Db, byte Area, long Start, int Bit);
+    private sealed record Spec(byte WordLen, int Count, long Db, byte Area, long Start, int Bit)
+    {
+        public SrvAccess Access(bool write, long size, byte result) =>
+            new(write, Area, Db, Start, Bit, (int)Math.Min(size, int.MaxValue), WordLen, result);
+    }
+
+    private static (byte, byte[]) ReadItem(List<ServerArea> m, IItemHooks? h, Spec spec)
+    {
+        var count = ByteCount(spec.WordLen, spec.Count);
+        (byte, byte[]) r;
+        if (h is { ServesItems: true })
+        {
+            if (count > 65535)
+            {
+                r = (0x05, []);
+            }
+            else
+            {
+                var data = new byte[count];
+                r = h.Rw(spec.Access(false, count, 0xFF), data) ? ((byte)0xFF, data) : ((byte)0x0A, []);
+            }
+        }
+        else
+        {
+            r = ReadArea(m, spec.Area, spec.Db, spec.Start, count);
+        }
+        h?.After(spec.Access(false, count, r.Item1));
+        return r;
+    }
+
+    private static byte WriteOne(List<ServerArea> m, IItemHooks? h, Spec spec, byte[] w)
+    {
+        var isBit = spec.WordLen == 0x01;
+        byte rc;
+        if (h is { ServesItems: true })
+        {
+            if (isBit && w.Length == 0)
+            {
+                rc = 0x07;
+            }
+            else
+            {
+                byte[] data = isBit ? [(byte)(w[0] & 1)] : [.. w];
+                rc = h.Rw(spec.Access(true, data.Length, 0xFF), data) ? (byte)0xFF : (byte)0x0A;
+            }
+        }
+        else
+        {
+            rc = isBit ? WriteBit(m, spec.Area, spec.Db, spec.Start, spec.Bit, w) : WriteItem(m, spec.Area, spec.Db, spec.Start, w);
+        }
+        h?.After(spec.Access(true, isBit ? 1 : w.Length, rc));
+        return rc;
+    }
+
+    /// <summary>The areas (wire code, DB number) a read or write job's items address, for the area locks; empty for others.</summary>
+    internal static List<(byte Area, long Index)> ItemAreas(byte[] pdu)
+    {
+        var r = ParseRequest(pdu);
+        if (r is null || r.PduType == 0x07 || r.Parameters.Length < 14 || r.Parameters[0] is not (0x04 or 0x05))
+        {
+            return [];
+        }
+        return SpecChunks(Math.Max(1, (int)r.Parameters[1]), Drop(r.Parameters, 2)).Select(ParseSpec).OfType<Spec>()
+            .Select(sp => (sp.Area, sp.Db)).ToList();
+    }
 
     private sealed record Request(byte PduType, int Sequence, byte[] Parameters, byte[] Data);
 
@@ -253,9 +338,9 @@ public static class ServerModel
     private static byte[] AckData(int sequence, byte[] parameters, byte[] data) =>
         [0x32, 0x03, 0x00, 0x00, .. Be16(sequence), .. Be16(parameters.Length), .. Be16(data.Length), 0, 0, .. parameters, .. data];
 
-    private static byte[]? ReadItemBytes(List<ServerArea> m, Spec spec, bool last)
+    private static byte[]? ReadItemBytes(List<ServerArea> m, IItemHooks? h, Spec spec, bool last)
     {
-        var (rc, data) = ReadArea(m, spec.Area, spec.Db, spec.Start, ByteCount(spec.WordLen, spec.Count));
+        var (rc, data) = ReadItem(m, h, spec);
         if (rc != 0xFF)
         {
             return [rc, 0, 0, 0];
@@ -273,7 +358,7 @@ public static class ServerModel
         return !last && data.Length % 2 == 1 ? [.. item, 0] : item;
     }
 
-    private static byte[] HandleRead(List<ServerArea> m, Request r)
+    private static byte[] HandleRead(List<ServerArea> m, IItemHooks? h, Request r)
     {
         var p = r.Parameters;
         if (p.Length >= 14 && At(p, 1) > 1)
@@ -282,7 +367,7 @@ public static class ServerModel
             var data = new List<byte>();
             for (var i = 0; i < specs.Count; i++)
             {
-                var item = ReadItemBytes(m, specs[i], i == specs.Count - 1);
+                var item = ReadItemBytes(m, h, specs[i], i == specs.Count - 1);
                 if (item is null)
                 {
                     return ErrorReply(r.Sequence, 0x8000);
@@ -300,7 +385,7 @@ public static class ServerModel
         {
             return ErrorReply(r.Sequence, 0x8001);
         }
-        var (rc, bytes) = ReadArea(m, spec.Area, spec.Db, spec.Start, ByteCount(spec.WordLen, spec.Count));
+        var (rc, bytes) = ReadItem(m, h, spec);
         var isBit = spec.WordLen == 0x01;
         if (isBit && rc == 0xFF)
         {
@@ -315,7 +400,7 @@ public static class ServerModel
         return AckData(r.Sequence, [0x04, 0x01], [rc, ts, .. Be16(len), .. bytes]);
     }
 
-    private static byte[] HandleWrite(List<ServerArea> m, Request r)
+    private static byte[] HandleWrite(List<ServerArea> m, IItemHooks? h, Request r)
     {
         var p = r.Parameters;
         if (p.Length >= 14 && At(p, 1) > 1)
@@ -344,9 +429,7 @@ public static class ServerModel
                     offset = next;
                     continue;
                 }
-                rcs.Add(spec.WordLen == 0x01
-                    ? WriteBit(m, spec.Area, spec.Db, spec.Start, spec.Bit, w)
-                    : WriteItem(m, spec.Area, spec.Db, spec.Start, w));
+                rcs.Add(WriteOne(m, h, spec, w));
                 offset = next;
             }
             return AckData(r.Sequence, [0x05, (byte)specs.Count], [.. rcs]);
@@ -361,9 +444,7 @@ public static class ServerModel
         {
             return ErrorReply(r.Sequence, 0x8001);
         }
-        var code = one.WordLen == 0x01
-            ? WriteBit(m, one.Area, one.Db, one.Start, one.Bit, data)
-            : WriteItem(m, one.Area, one.Db, one.Start, data);
+        var code = WriteOne(m, h, one, data);
         return AckData(r.Sequence, [0x05, 0x01], [code]);
     }
 
@@ -837,9 +918,9 @@ public static class ServerModel
             case 0xF0:
                 return HandleSetup(r);
             case 0x04:
-                return HandleRead(s.Areas, r);
+                return HandleRead(s.Areas, s.Hooks, r);
             case 0x05:
-                return HandleWrite(s.Areas, r);
+                return HandleWrite(s.Areas, s.Hooks, r);
             case 0x28:
                 if (ControlStarts(r.Parameters))
                 {
