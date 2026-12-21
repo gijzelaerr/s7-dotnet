@@ -688,7 +688,10 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
             return data.ToArray();
         }, cancellationToken);
 
-    /// <summary>Upload a DB's MC7 code: the block without its 36-byte compact header (python-snap7's <c>upload</c>).</summary>
+    /// <summary>
+    /// Upload a DB's MC7 code: as many bytes after the 36-byte compact header as the header declares (python-snap7's
+    /// <c>upload</c>).
+    /// </summary>
     public async Task<byte[]> UploadAsync(int number, CancellationToken cancellationToken = default)
     {
         var data = await FullUploadAsync(BlockType.DB, number, cancellationToken).ConfigureAwait(false);
@@ -696,7 +699,13 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
         {
             throw new S7ProtocolException("first upload response is missing its compact block header");
         }
-        return data[36..];
+        // The MC7 code: as many bytes after the header as it declares; a footer follows them.
+        var size = data[34] << 8 | data[35];
+        if (36 + size > data.Length)
+        {
+            throw new S7ProtocolException($"uploaded block declares {size} bytes of MC7 code but holds {data.Length - 36}");
+        }
+        return data[36..(36 + size)];
     }
 
     /// <summary>
