@@ -4,7 +4,6 @@
     <RootNamespace>S7</RootNamespace>
     <AssemblyName>S7</AssemblyName>
     <PackageId>Gijzelaerr.S7</PackageId>
-    <Version>0.1.0-dev</Version>
     <Description>Pure C# implementation of the classic Siemens S7 protocol (S7-300/400, PUT/GET on S7-1200/1500), ported from python-snap7: client, server emulator, LOGO!, partner, S7-200 PPI and PROFINET DCP discovery.</Description>
     <PackageTags>siemens;s7;plc;snap7;industrial;automation</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
