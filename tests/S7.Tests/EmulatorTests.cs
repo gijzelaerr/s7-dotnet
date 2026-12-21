@@ -261,7 +261,12 @@ public abstract class ClientTests
         {
             return;
         }
-        Assert.NotEmpty(await c.ReadSzlListAsync());
+        var ids = await c.ReadSzlListAsync();
+        Assert.Equal(7, ids.Length);
+        Assert.Contains(0x00A0, ids);
+        var diagnostic = await c.ReadSzlAsync(0x00A0);
+        Assert.Equal(1, diagnostic.RecordCount);
+        Assert.Equal(0x4302, diagnostic.Data[0] << 8 | diagnostic.Data[1]);
         Assert.True((await c.ReadSzlAsync(0x0424)).RecordCount >= 1);
         Assert.NotEmpty((await c.GetCpuInfoAsync()).ModuleTypeName);
         Assert.NotEmpty((await c.GetOrderCodeAsync()).Code);
@@ -305,8 +310,15 @@ public abstract class ClientTests
         {
             return;
         }
-        Assert.True((await c.FullUploadAsync(BlockType.DB, 1)).Length >= 36);
+        // Snap7's block layout: 36-byte header, the MC7 code, a 56-byte footer.
+        var full = await c.FullUploadAsync(BlockType.DB, 1);
+        Assert.Equal(36 + 1024 + 56, full.Length);
         Assert.Equal(Enumerable.Range(0, 1024).Select(i => (byte)i).ToArray(), await c.UploadAsync(1));
+        // The uploaded block downloads back into a DB of its MC7 size: only the MC7 code is stored.
+        var after = await c.DbReadAsync(2, 1024, 8);
+        await c.DownloadAsync(full, 2);
+        Assert.Equal(full[36..(36 + 1024)], await c.DbReadAsync(2, 0, 1024));
+        Assert.Equal(after, await c.DbReadAsync(2, 1024, 8));
         var block = Enumerable.Range(0, 100).Select(i => (byte)(200 - i)).ToArray();
         await c.DownloadAsync(block, 2);
         Assert.Equal(block, await c.DbReadAsync(2, 0, 100));

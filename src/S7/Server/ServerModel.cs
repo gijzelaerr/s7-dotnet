@@ -47,7 +47,8 @@ internal enum DownloadPhase
     Finish,
 }
 
-internal sealed record DownloadContext(long BlockNum, byte[] Data, long MaxSize, DownloadPhase Phase, int Sequence);
+/// <summary>A download in progress; <c>Mc7</c> is the MC7 size the request declared.</summary>
+internal sealed record DownloadContext(long BlockNum, byte[] Data, long MaxSize, long Mc7, DownloadPhase Phase, int Sequence);
 
 /// <summary>The server's state for one client: CPU state (0 unknown, 4 STOP, 8 RUN), areas, upload and download.</summary>
 public sealed class ServerState
@@ -464,7 +465,11 @@ public static class ServerModel
                     return [.. Be16(20), .. Be16(1), .. Be16(ev), 0xFF, cpu, .. new byte[16]];
                 }
             case 0x0000:
-                return [0x00, 0x00, 0x00, 0x11, 0x00, 0x1C, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24];
+                // LENTHDR 2, N_DR 7, the IDs
+                return [.. Be16(2), .. Be16(7), 0x00, 0x00, 0x00, 0x11, 0x00, 0x1C, 0x00, 0xA0, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24];
+            case 0x00A0:
+                // the diagnostic buffer: one record, event 0x4302 at 2024-01-01 00:00:00.000 (a Monday)
+                return [.. Be16(20), .. Be16(1), .. Be16(0x4302), .. new byte[10], 0x24, 0x01, 0x01, 0, 0, 0, 0, 0x02];
             default:
                 return null;
         }
@@ -650,16 +655,22 @@ public static class ServerModel
             return ErrorReply(sequence, 0xD209);
         }
         s.Upload = new UploadContext(num, 0);
-        return AckData(sequence, [0x1D, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, .. Digits5(a.Data.Length + 36L)], []);
+        return AckData(sequence, [0x1D, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, .. Digits5(36L + a.Data.Length + BlockFooterSize)], []);
     }
 
+    /// <summary>
+    /// The footer an uploaded block ends with: Snap7's <c>TS7BlockFooter</c> (src/core/s7_types.h in davenardella/snap7).
+    /// </summary>
+    private const int BlockFooterSize = 56;
+
+    /// <summary>The 36-byte header of a block with <paramref name="size"/> bytes of MC7 code and the footer.</summary>
     private static byte[]? CompactHeader(long blockNum, int size)
     {
         if (blockNum > 65535 || size > 65535)
         {
             return null;
         }
-        return [0, 0, 1, 0, 5, 0x0A, .. Be16(blockNum), .. Be32(size + 36L), .. new byte[22], .. Be16(size)];
+        return [0, 0, 1, 0, 5, 0x0A, .. Be16(blockNum), .. Be32(36L + size + BlockFooterSize), .. new byte[22], .. Be16(size)];
     }
 
     private static byte[] Upload(ServerState s, int sequence, byte[] p)
@@ -668,8 +679,9 @@ public static class ServerModel
         {
             return ErrorReply(sequence, 0x8104);
         }
-        var block = Lookup(s.Areas, 0x84, u.BlockNum)?.Data ?? [];
-        var header = u.Offset == 0 ? CompactHeader(u.BlockNum, block.Length) : [];
+        var code = Lookup(s.Areas, 0x84, u.BlockNum)?.Data ?? [];
+        byte[] block = [.. code, .. new byte[BlockFooterSize]];
+        var header = u.Offset == 0 ? CompactHeader(u.BlockNum, code.Length) : [];
         if (header is null)
         {
             return ErrorReply(sequence, 0x8000);
@@ -691,7 +703,7 @@ public static class ServerModel
         {
             return ErrorReply(sequence, 0x8000);
         }
-        if (u.Offset < a.Data.Length)
+        if (u.Offset < a.Data.Length + BlockFooterSize)
         {
             return ErrorReply(sequence, 0x8104);
         }
@@ -708,13 +720,25 @@ public static class ServerModel
             return ErrorReply(sequence, 0x8104);
         }
         if (AsciiInt(p[12..17]) is not { } num || AsciiInt(p[20..26]) is not { } declared || AsciiInt(p[26..32]) is not { } mc7
-            || p[11] != 0x41 || Lookup(s.Areas, 0x84, num) is not { } a || declared > a.Data.Length || mc7 > declared)
+            || p[11] != 0x41 || Lookup(s.Areas, 0x84, num) is not { } a || mc7 > declared
+            // Bytes that fit the DB are stored as they are; a larger download must be a block whose MC7 code fits.
+            || !(declared <= a.Data.Length || (mc7 <= a.Data.Length && declared >= mc7 + 36)))
         {
             return ErrorReply(sequence, 0x8104);
         }
-        s.Download = new DownloadContext(num, [], declared, DownloadPhase.StartAck, sequence);
+        s.Download = new DownloadContext(num, [], declared, mc7, DownloadPhase.StartAck, sequence);
         return AckData(sequence, [0x1A], []);
     }
+
+    /// <summary>
+    /// Whether downloaded bytes are a DB block: a compact header (format 1, language DB) declaring <paramref name="mc7"/>
+    /// bytes of MC7 code, which the bytes hold after the header.
+    /// </summary>
+    private static bool IsBlock(byte[] data, long mc7) =>
+        mc7 >= 0 && data.Length >= 36 + mc7 && data[2] == 1 && data[4] == 5 && Val16(data[34], data[35]) == mc7;
+
+    /// <summary>What a download stores at the start of its DB: a block's MC7 code, other bytes as they are.</summary>
+    private static byte[] DownloadedBytes(DownloadContext d) => IsBlock(d.Data, d.Mc7) ? d.Data[36..(36 + (int)d.Mc7)] : d.Data;
 
     private static (byte[], DownloadContext) ServiceRequest(DownloadContext d, byte function)
     {
@@ -749,14 +773,15 @@ public static class ServerModel
         {
             case DownloadPhase.Finish:
                 {
-                    if (parameters is not [0x1C] || data.Length != 0 || Lookup(s.Areas, 0x84, d.BlockNum) is null
-                        || d.Data.Length != d.MaxSize)
+                    var stored = DownloadedBytes(d);
+                    if (parameters is not [0x1C] || data.Length != 0 || Lookup(s.Areas, 0x84, d.BlockNum) is not { } target
+                        || d.Data.Length != d.MaxSize || stored.Length > target.Data.Length)
                     {
                         return Reject();
                     }
                     foreach (var a in s.Areas.Where(a => a.Code == 0x84 && a.Index == d.BlockNum))
                     {
-                        a.Data = ReplaceAt(a.Data, 0, d.Data);
+                        a.Data = ReplaceAt(a.Data, 0, stored);
                     }
                     s.Download = null;
                     return null;

@@ -72,6 +72,9 @@ python-snap7; where they differ, the s7-lean model decides (see the conformance 
   (install python-snap7 at the commit in `SNAP7_PIN`).
 - `python integration/python_client.py`: python-snap7's client against this library's server.
 - `python integration/cli.py`: `s7-cli` against s7-lean's CLI contract, on python-snap7's emulator.
+- `python integration/snap7_compat.py` (Linux and macOS, needs git and a C++ compiler): builds
+  [Snap7](https://github.com/davenardella/snap7) at a pinned revision with the harness in `integration/native_snap7/`
+  and runs Snap7's client against this library's server and `s7-cli` against Snap7's server; every check must pass.
 - `tools/S7.Oracle` builds `s7-dotnet-decode`, the decoder oracle for s7-lean's conformance corpus.
   CI checks it against every corpus kind in `CORPUS_KINDS` at the s7-lean commit in `CORPUS_PIN`:
 

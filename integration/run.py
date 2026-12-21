@@ -31,7 +31,9 @@ def main() -> int:
             S7_PYTHON=sys.executable,
             S7_PARTNER_PEER=str(ROOT / "integration" / "partner_peer.py"),
         )
+        # One emulator serves every target framework's tests: run them one framework at a time, or they race.
         command = ["dotnet", "test", str(ROOT / "tests" / "S7.Tests"), "-c", "Release", "--filter", "Category=Emulator"]
+        command += ["-p:TestTfmsInParallel=false"]
         command += sys.argv[1:]
         return subprocess.call(command, cwd=ROOT, env=env)
     finally:
