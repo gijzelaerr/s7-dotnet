@@ -1,12 +1,17 @@
-// Typed DB access and process-image forcing (python-snap7's db_read_*/db_write_*, force_bit, cancel_force and
-// read_force_table), each async with a blocking form.
+// Typed DB access, process-image forcing and process image partitions (python-snap7's db_read_*/db_write_*,
+// force_bit, cancel_force and read_process_image_partitions), each async with a blocking form.
 using System.Buffers.Binary;
 using System.Text;
 
 namespace S7;
 
-/// <summary>One entry of the force table (SZL 0x0025): area code, byte offset, bit and forced value.</summary>
-public sealed record ForceEntry(int Area, int ByteOffset, int Bit, bool Value);
+/// <summary>
+/// One record of SZL 0x0025, "assignment of process image partitions to OBs" (Siemens, S7-300/S7-400 system status
+/// list): the partition number, its usage bits (<c>PPI_use</c>: bit 0 inputs and bit 1 outputs updated by the system
+/// for the OB, bit 2 inputs and bit 3 outputs by SYNC_PI/SYNC_PO in a clock-synchronous interrupt OB) and the OB
+/// number. SZL 0x0025 is not a force table: no S7 CPU reports forced bits through an SZL.
+/// </summary>
+public sealed record ProcessImagePartition(int Partition, int Usage, int Ob);
 
 public sealed partial class S7Client
 {
@@ -282,36 +287,50 @@ public sealed partial class S7Client
     }
 
     /// <summary>
-    /// The CPU force table (SZL 0x0025), empty when the CPU refuses the list (python-snap7's <c>read_force_table</c>).
-    /// Bits set with <see cref="ForceBitAsync"/> do not appear in it.
+    /// Which process image partitions are assigned to which OBs: SZL 0x0025, or SZL 0x0225 for one OB (python-snap7's
+    /// <c>read_process_image_partitions</c>). S7-300/S7-400 CPUs answer it; S7-1200/S7-1500 CPUs refuse it
+    /// (<see cref="S7ProtocolException"/>).
     /// </summary>
-    public async Task<List<ForceEntry>> ReadForceTableAsync(CancellationToken cancellationToken = default)
+    public async Task<List<ProcessImagePartition>> ReadProcessImagePartitionsAsync(int? ob = null,
+        CancellationToken cancellationToken = default)
     {
-        byte[] raw;
-        try
+        if (ob is < 0 or > 0xFFFF)
         {
-            raw = await ReadSzlRawAsync(0x0025, 0, cancellationToken).ConfigureAwait(false);
+            throw new ArgumentOutOfRangeException(nameof(ob), ob, "OB number must be 0-65535");
         }
-        catch (S7Exception e) when (e is not S7ConnectionException)
-        {
-            // python-snap7 returns an empty table when the CPU refuses the list
-            return [];
-        }
-        return ParseForceTable(raw);
+        var raw = ob is { } number
+            ? await ReadSzlRawAsync(0x0225, number, cancellationToken).ConfigureAwait(false)
+            : await ReadSzlRawAsync(0x0025, 0, cancellationToken).ConfigureAwait(false);
+        return ParseProcessImagePartitions(raw);
     }
 
     /// <summary>
-    /// The 8-byte force-table entries of an SZL 0x0025 answer, read from its first byte as python-snap7's
-    /// <c>_parse_force_szl</c> reads <c>S7SZL.Data</c>; a short tail is ignored.
+    /// The records of an SZL 0x0025, 0x0125 or 0x0225 answer: the LENTHDR/N_DR header (LENTHDR 4), then N_DR
+    /// four-byte records (partition, usage, OB, reserved), as python-snap7's <c>parse_process_image_partitions_szl</c>
+    /// reads them. The reserved byte and bytes after the records are not read.
     /// </summary>
-    public static List<ForceEntry> ParseForceTable(ReadOnlySpan<byte> raw)
+    public static List<ProcessImagePartition> ParseProcessImagePartitions(ReadOnlySpan<byte> raw)
     {
-        var entries = new List<ForceEntry>();
-        for (var o = 0; o + 8 <= raw.Length; o += 8)
+        if (raw.Length < 4)
         {
-            entries.Add(new ForceEntry(raw[o] << 8 | raw[o + 1], raw[o + 2] << 8 | raw[o + 3], raw[o + 4], raw[o + 5] != 0));
+            throw new S7ProtocolException($"SZL 0x0025 reply too short for its header: {raw.Length} bytes");
         }
-        return entries;
+        var recordLength = BinaryPrimitives.ReadUInt16BigEndian(raw);
+        var count = BinaryPrimitives.ReadUInt16BigEndian(raw[2..]);
+        if (recordLength != 4)
+        {
+            throw new S7ProtocolException($"SZL 0x0025 record length is {recordLength}, expected 4");
+        }
+        if (raw.Length < 4 + 4 * count)
+        {
+            throw new S7ProtocolException($"SZL 0x0025 announces {count} records but holds {(raw.Length - 4) / 4}");
+        }
+        var records = new List<ProcessImagePartition>(count);
+        for (var o = 4; o < 4 + 4 * count; o += 4)
+        {
+            records.Add(new ProcessImagePartition(raw[o], raw[o + 1], raw[o + 2]));
+        }
+        return records;
     }
 
     /// <summary>Blocking <see cref="DbReadBoolAsync"/>.</summary>
@@ -366,6 +385,7 @@ public sealed partial class S7Client
     public void ForceBit(Area area, int byteOffset, int bit, bool value) => ForceBitAsync(area, byteOffset, bit, value).GetAwaiter().GetResult();
     /// <summary>Blocking <see cref="CancelForceAsync"/>.</summary>
     public void CancelForce(Area area, int byteOffset, int bit) => CancelForceAsync(area, byteOffset, bit).GetAwaiter().GetResult();
-    /// <summary>Blocking <see cref="ReadForceTableAsync"/>.</summary>
-    public List<ForceEntry> ReadForceTable() => ReadForceTableAsync().GetAwaiter().GetResult();
+    /// <summary>Blocking <see cref="ReadProcessImagePartitionsAsync"/>.</summary>
+    public List<ProcessImagePartition> ReadProcessImagePartitions(int? ob = null) =>
+        ReadProcessImagePartitionsAsync(ob).GetAwaiter().GetResult();
 }
