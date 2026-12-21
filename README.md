@@ -53,7 +53,7 @@ s7-cli --host 192.168.0.1 --slot 1 state
 | Namespace | What it has |
 |---|---|
 | `S7` | `S7Client` (areas, multi-item reads and writes, tags, blocks, upload and download, SZL, clock, password, PLC control, routed connections) and the PDU codecs |
-| `S7.Server` | `S7Server`, a PLC emulator on TCP, and its job handling |
+| `S7.Server` | `S7Server`, a PLC emulator on TCP, and its job handling; native Snap7's events, masks, area locks, read/write callback and client limit |
 | `S7.Logo` | `LogoClient` and VM addresses (`V10.3`, `VW20`) |
 | `S7.Partner` | `S7Partner`: BSEND and USEND, active or passive |
 | `S7.Ppi` | `PpiClient` for S7-200 over a serial port |

@@ -19,7 +19,7 @@ public sealed record ServerEvent(ServerEventKind Kind, EndPoint? Client, byte[]?
 /// A PLC emulator on TCP (python-snap7's <c>snap7.server.Server</c>): it answers S7 jobs from the registered areas, with
 /// the job handling of <see cref="ServerModel"/>. For tests and development, not for production use.
 /// </summary>
-public sealed class S7Server : IAsyncDisposable, IDisposable
+public sealed partial class S7Server : IAsyncDisposable, IDisposable
 {
     private readonly object _gate = new();
     private readonly List<ServerArea> _areas = [];
@@ -97,7 +97,10 @@ public sealed class S7Server : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>Hold off every client request until the returned handle is disposed (python-snap7's <c>lock_area</c>).</summary>
+    /// <summary>
+    /// Hold off every client request until the returned handle is disposed; <see cref="LockArea"/> holds off one area
+    /// (python-snap7's and Snap7's <c>lock_area</c>).
+    /// </summary>
     public async Task<IDisposable> LockAsync(CancellationToken cancellationToken = default)
     {
         await _serve.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -125,8 +128,17 @@ public sealed class S7Server : IAsyncDisposable, IDisposable
             throw new InvalidOperationException("the server is already running");
         }
         var listener = new TcpListener(address ?? IPAddress.Loopback, port);
-        listener.Start();
+        try
+        {
+            listener.Start();
+        }
+        catch (SocketException)
+        {
+            Emit(SrvEventCode.ListenerCannotStart, 0);
+            throw;
+        }
         _listener = listener;
+        Emit(SrvEventCode.ServerStarted, 0);
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _stop = new CancellationTokenSource();
         _acceptLoop = AcceptLoopAsync(listener, _stop.Token);
@@ -156,6 +168,7 @@ public sealed class S7Server : IAsyncDisposable, IDisposable
         }
         await Task.WhenAll(clients).ConfigureAwait(false);
         _stop.Dispose();
+        Emit(SrvEventCode.ServerStopped, 0);
     }
 
     /// <summary>Stop the server.</summary>
@@ -180,7 +193,16 @@ public sealed class S7Server : IAsyncDisposable, IDisposable
             {
                 return;
             }
-            var task = Task.Run(() => HandleClientAsync(tcp, cancellationToken), CancellationToken.None);
+            var sender = SenderOf(tcp.Client.RemoteEndPoint);
+            if (ClientCount >= MaxClients)
+            {
+                Emit(SrvEventCode.ClientNoRoom, sender);
+                tcp.Dispose();
+                continue;
+            }
+            Interlocked.Increment(ref _clientCount);
+            Emit(SrvEventCode.ClientAdded, sender);
+            var task = Task.Run(() => HandleClientAsync(tcp, sender, cancellationToken), CancellationToken.None);
             lock (_clients)
             {
                 _clients.RemoveAll(t => t.IsCompleted);
@@ -217,10 +239,9 @@ public sealed class S7Server : IAsyncDisposable, IDisposable
         return payload;
     }
 
-    private async Task HandleClientAsync(TcpClient tcp, CancellationToken cancellationToken)
+    private async Task HandleClientAsync(TcpClient tcp, uint sender, CancellationToken cancellationToken)
     {
         var endpoint = tcp.Client.RemoteEndPoint;
-        Interlocked.Increment(ref _clientCount);
         var state = new ServerState(0, _areas);
         try
         {
@@ -266,19 +287,11 @@ public sealed class S7Server : IAsyncDisposable, IDisposable
                     var request = pdu.ToArray();
                     ClientEvent?.Invoke(new ServerEvent(ServerEventKind.Request, endpoint, request));
                     List<byte[]> replies;
-                    await _serve.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    try
+                    List<SrvEvent> events;
+                    (replies, events) = await ServePduAsync(state, request, sender, cancellationToken).ConfigureAwait(false);
+                    foreach (var e in events)
                     {
-                        lock (_gate)
-                        {
-                            state.Cpu = _cpu;
-                            replies = ServerModel.Serve(ServerClock.Of(Clock()), state, request);
-                            _cpu = state.Cpu;
-                        }
-                    }
-                    finally
-                    {
-                        _serve.Release();
+                        Emit(e);
                     }
                     foreach (var reply in replies)
                     {
@@ -291,13 +304,21 @@ public sealed class S7Server : IAsyncDisposable, IDisposable
                 }
             }
         }
-        catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException or OperationCanceledException)
+        catch (OperationCanceledException)
         {
+        }
+        catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
+        {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                Emit(SrvEventCode.ClientException, sender);
+            }
         }
         finally
         {
             Interlocked.Decrement(ref _clientCount);
             ClientEvent?.Invoke(new ServerEvent(ServerEventKind.ClientDisconnected, endpoint));
+            Emit(SrvEventCode.ClientDisconnected, sender);
         }
     }
 }
