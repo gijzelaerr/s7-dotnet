@@ -19,6 +19,9 @@
   accept it, and a downloaded block (header, MC7 code, footer) stores its MC7 code, so an upload downloads back.
   A download of plain bytes is stored as before.
 - `S7Client.UploadAsync` returns the MC7 code the block header declares.
+- Cancelling an `S7Client` call no longer breaks the calls after it: their replies are found however many cancelled
+  requests came before, and a frame that was partly read is finished instead of being taken for a new one. Cancelling
+  `ExchangePduAsync`, or a download that waits for its first reply, closes the connection.
 - `integration/snap7_compat.py` (in CI) runs native Snap7's client against the .NET server and `s7-cli` against
   Snap7's server.
 

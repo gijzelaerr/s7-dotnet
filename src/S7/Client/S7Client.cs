@@ -48,6 +48,10 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     private IsoTransport? _transport;
     private int _reference;
 
+    // References of requests that were sent but whose caller cancelled before the reply came: their replies are still on
+    // the way.
+    private readonly HashSet<int> _abandoned = [];
+
     private S7Client(IsoTransport transport, S7ClientOptions options)
     {
         _transport = transport;
@@ -172,34 +176,65 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     // A transport error or timeout leaves the stream out of step: a late reply would answer another request.
     private Exception Failed(Exception e)
     {
-        if (e is S7ConnectionException && _transport is { } t)
+        if (e is S7ConnectionException)
         {
-            t.Abort();
-            _transport = null;
+            Abort();
         }
         return e;
     }
 
-    // Send a request and read the reply carrying its reference, skipping up to three stale replies (python-snap7).
+    private void Abort()
+    {
+        _transport?.Abort();
+        _transport = null;
+    }
+
+    // Send a request and read the reply carrying its reference, skipping up to three stale replies (python-snap7). The
+    // replies to cancelled requests do not count: any number of them may come first.
     private async Task<byte[]> RoundTripAsync(int reference, byte[] request, CancellationToken cancellationToken)
     {
         var t = Transport;
+        cancellationToken.ThrowIfCancellationRequested();
+        // The reference counter wraps: a reply to this request is not an abandoned one.
+        _abandoned.Remove(reference);
+        var sent = false;
         try
         {
             await t.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            for (var attempt = 0; ; attempt++)
+            sent = true;
+            for (var stale = 0; ;)
             {
                 var pdu = await t.ReceiveAsync(cancellationToken).ConfigureAwait(false);
-                if (pdu.Length >= 6 && pdu[0] == S7Pdu.ProtocolId && (pdu[4] << 8 | pdu[5]) != reference && attempt < 3)
+                if (pdu.Length < 6 || pdu[0] != S7Pdu.ProtocolId)
                 {
-                    continue;
+                    return pdu;
                 }
-                return pdu;
+                var answered = pdu[4] << 8 | pdu[5];
+                if (answered == reference)
+                {
+                    return pdu;
+                }
+                if (!_abandoned.Remove(answered) && stale++ == 3)
+                {
+                    return pdu;
+                }
             }
         }
         catch (S7ConnectionException e)
         {
             throw Failed(e);
+        }
+        catch (OperationCanceledException)
+        {
+            if (sent)
+            {
+                _abandoned.Add(reference);
+            }
+            else
+            {
+                Abort(); // part of the request may have left
+            }
+            throw;
         }
     }
 
@@ -265,19 +300,40 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
             return true;
         });
 
-    /// <summary>Send a raw S7 PDU and return the next PDU received (python-snap7's <c>iso_exchange_buffer</c>).</summary>
+    /// <summary>
+    /// Send a raw S7 PDU and return the next PDU received (python-snap7's <c>iso_exchange_buffer</c>), after the replies to
+    /// requests cancelled earlier. The client does not know which reply answers a raw PDU, so cancelling it closes the
+    /// connection.
+    /// </summary>
     public Task<byte[]> ExchangePduAsync(byte[] pdu, CancellationToken cancellationToken = default) =>
         LockedAsync(async () =>
         {
             var t = Transport;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (pdu.Length >= 6)
+            {
+                _abandoned.Remove(pdu[4] << 8 | pdu[5]);
+            }
             try
             {
                 await t.SendAsync(pdu, cancellationToken).ConfigureAwait(false);
-                return await t.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                while (true)
+                {
+                    var reply = await t.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                    if (reply.Length < 6 || reply[0] != S7Pdu.ProtocolId || !_abandoned.Remove(reply[4] << 8 | reply[5]))
+                    {
+                        return reply;
+                    }
+                }
             }
             catch (S7ConnectionException e)
             {
                 throw Failed(e);
+            }
+            catch (OperationCanceledException)
+            {
+                Abort();
+                throw;
             }
         }, cancellationToken);
 
@@ -781,8 +837,17 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
                 mc7 = data.Length - 36;
             }
             var reference = NextReference();
-            var response = await ExchangeAsync(reference, S7Pdu.EncodeRequestDownload(reference, BlockType.DB, number, data.Length, mc7),
-                cancellationToken).ConfigureAwait(false);
+            S7Response response;
+            try
+            {
+                response = await ExchangeAsync(reference, S7Pdu.EncodeRequestDownload(reference, BlockType.DB, number, data.Length, mc7),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Abort(); // the PLC may have started the download, and then refuses every other job
+                throw;
+            }
             S7Pdu.DecodeRequestDownloadAck(reference, response);
             try
             {
@@ -814,8 +879,7 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
             }
             catch (Exception e) when (e is S7Exception or ArgumentException or OperationCanceledException)
             {
-                _transport?.Abort();
-                _transport = null;
+                Abort();
                 throw;
             }
             return true;
