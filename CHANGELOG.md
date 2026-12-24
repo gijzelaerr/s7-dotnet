@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The client's the timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+- The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
   trickled its reply could hold a call for minutes.
 - `S7Partner.BRecvAsync` that times out or is cancelled in the middle of a block goes on with that block when it is
   called again; before, the rest of the block was taken for a new one.
