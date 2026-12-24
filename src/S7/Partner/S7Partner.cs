@@ -22,6 +22,10 @@ public sealed class S7Partner : IAsyncDisposable, IDisposable
     private int _duRef = 1;
     private int _sequenceCounter = 1;
 
+    // The block being received. It outlives a receive that timed out or was cancelled between two of its units, which the
+    // peer already has acknowledgements for: the next receive goes on with it.
+    private BsendReceiver? _receiver;
+
     private S7Partner(IsoTransport transport, int pduLength)
     {
         _transport = transport;
@@ -138,8 +142,7 @@ public sealed class S7Partner : IAsyncDisposable, IDisposable
         }
         catch (S7ConnectionException e) when (e is not S7TimeoutException)
         {
-            _transport?.Abort();
-            _transport = null;
+            Abort();
             throw;
         }
         finally
@@ -148,7 +151,32 @@ public sealed class S7Partner : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>Send a block with BSEND (python-snap7's <c>b_send</c>): in fragments, each acknowledged by the peer.</summary>
+    private void Abort()
+    {
+        _transport?.Abort();
+        _transport = null;
+        _receiver = null;
+    }
+
+    // A send that stops halfway leaves part of a frame on the wire, so the connection cannot be used any more.
+    private async Task SendAsync(byte[] frame, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Transport.SendAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is S7ConnectionException or OperationCanceledException)
+        {
+            Abort();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Send a block with BSEND (python-snap7's <c>b_send</c>): in fragments, each acknowledged by the peer. A timeout,
+    /// cancellation or error during the transfer closes the connection: a late acknowledgement would be taken for the
+    /// next block's.
+    /// </summary>
     public Task BSendAsync(byte[] data, CancellationToken cancellationToken = default)
     {
         if (data.Length > MaxBsendLength)
@@ -160,21 +188,30 @@ public sealed class S7Partner : IAsyncDisposable, IDisposable
             _duRef = PartnerFrames.NextSequence(_duRef);
             var chunks = PartnerFrames.Chunks(PduLength, data);
             var sequence = 0;
-            for (var i = 0; i < chunks.Count; i++)
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                var pduRef = NextPduRef();
-                var unit = new BsendUnit(pduRef, sequence, _duRef, i == chunks.Count - 1, RId, i == 0 ? data.Length : null, chunks[i]);
-                await Transport.SendAsync(PartnerFrames.EncodeBsend(unit), cancellationToken).ConfigureAwait(false);
-                var ack = await ReceiveAckAsync(cancellationToken).ConfigureAwait(false);
-                if (ack.PduRef != pduRef)
+                for (var i = 0; i < chunks.Count; i++)
                 {
-                    throw new S7ProtocolException("Send failed: received wrong pdu-referenze-number");
+                    var pduRef = NextPduRef();
+                    var unit = new BsendUnit(pduRef, sequence, _duRef, i == chunks.Count - 1, RId, i == 0 ? data.Length : null, chunks[i]);
+                    await Transport.SendAsync(PartnerFrames.EncodeBsend(unit), cancellationToken).ConfigureAwait(false);
+                    var ack = await ReceiveAckAsync(cancellationToken).ConfigureAwait(false);
+                    if (ack.PduRef != pduRef)
+                    {
+                        throw new S7ProtocolException("Send failed: received wrong pdu-referenze-number");
+                    }
+                    if (ack.ErrorCode != 0)
+                    {
+                        throw new S7ProtocolException($"Partner ACK error: 0x{ack.ErrorCode:x4}", ack.ErrorCode);
+                    }
+                    sequence = ack.Sequence;
                 }
-                if (ack.ErrorCode != 0)
-                {
-                    throw new S7ProtocolException($"Partner ACK error: 0x{ack.ErrorCode:x4}", ack.ErrorCode);
-                }
-                sequence = ack.Sequence;
+            }
+            catch
+            {
+                Abort();
+                throw;
             }
             return true;
         }, cancellationToken);
@@ -205,25 +242,42 @@ public sealed class S7Partner : IAsyncDisposable, IDisposable
         }
         return LockedAsync(async () =>
         {
-            await Transport.SendAsync(PartnerFrames.EncodeUsend(new UsendFrame(0, RId, [.. items])), cancellationToken).ConfigureAwait(false);
+            await SendAsync(PartnerFrames.EncodeUsend(new UsendFrame(0, RId, [.. items])), cancellationToken).ConfigureAwait(false);
             return true;
         }, cancellationToken);
     }
 
-    /// <summary>Receive the next BSEND block or USEND frame (python-snap7's <c>b_recv</c>), acknowledging each BSEND unit.</summary>
+    /// <summary>
+    /// Receive the next BSEND block or USEND frame (python-snap7's <c>b_recv</c>), acknowledging each BSEND unit. After a
+    /// timeout or cancellation nothing is lost: receiving again goes on where this call stopped.
+    /// </summary>
     public Task<PartnerReceive> BRecvAsync(CancellationToken cancellationToken = default) =>
         LockedAsync(async () =>
         {
-            var receiver = new BsendReceiver(_sequenceCounter);
+            var receiver = _receiver ??= new BsendReceiver(_sequenceCounter);
             while (true)
             {
                 var frame = await Transport.ReceiveAsync(cancellationToken).ConfigureAwait(false);
-                object decoded = frame.Length >= 16 && frame[14] == 0x13 ? PartnerFrames.DecodeUsend(frame) : PartnerFrames.DecodeBsend(frame);
+                object decoded;
                 var acks = receiver.Acks.Count;
-                var outcome = receiver.Feed(decoded);
+                ReceiveOutcome? outcome;
+                try
+                {
+                    decoded = frame.Length >= 16 && frame[14] == 0x13 ? PartnerFrames.DecodeUsend(frame) : PartnerFrames.DecodeBsend(frame);
+                    outcome = receiver.Feed(decoded);
+                }
+                catch
+                {
+                    _receiver = null;
+                    throw;
+                }
+                if (outcome is not null)
+                {
+                    _receiver = null;
+                }
                 foreach (var (pduRef, sequence) in receiver.Acks.Skip(acks))
                 {
-                    await Transport.SendAsync(PartnerFrames.EncodeAck(new BsendAck(pduRef, sequence, 0)), cancellationToken).ConfigureAwait(false);
+                    await SendAsync(PartnerFrames.EncodeAck(new BsendAck(pduRef, sequence, 0)), cancellationToken).ConfigureAwait(false);
                 }
                 _sequenceCounter = receiver.Counter;
                 switch (outcome)
