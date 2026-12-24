@@ -9,5 +9,6 @@
     <Project Path="tools/S7.Cli/S7.Cli.csproj" />
     <Project Path="tools/S7.Oracle/S7.Oracle.csproj" />
     <Project Path="tools/S7.ServerHost/S7.ServerHost.csproj" />
+    <Project Path="tools/S7.Stress/S7.Stress.csproj" />
   </Folder>
 </Solution>

@@ -105,4 +105,27 @@ public class RobustnessTests
         await server.StopAsync();
         Assert.False(server.Running);
     }
+
+    /// <summary>Empty data TPDUs that never end the block, each within the timeout: the timeout bounds the whole PDU.</summary>
+    [Fact]
+    public async Task APduThatTricklesInTimesOut()
+    {
+        var (partner, peer) = await ConnectAsync(TimeSpan.FromMilliseconds(300));
+        await using var _ = partner;
+        using var __ = peer;
+        using var stop = new CancellationTokenSource();
+        var trickle = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                await peer.GetStream().WriteAsync(Iso.Tpkt([2, Iso.Data, 0]));
+                await Task.Delay(50);
+            }
+        });
+        var receive = partner.BRecvAsync();
+        Assert.Same(receive, await Task.WhenAny(receive, Task.Delay(TimeSpan.FromSeconds(5))));
+        await Assert.ThrowsAsync<S7TimeoutException>(() => receive);
+        await stop.CancelAsync();
+        await trickle;
+    }
 }

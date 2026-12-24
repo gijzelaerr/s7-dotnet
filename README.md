@@ -75,6 +75,9 @@ python-snap7; where they differ, the s7-lean model decides (see the conformance 
 - `python integration/snap7_compat.py` (Linux and macOS, needs git and a C++ compiler): builds
   [Snap7](https://github.com/davenardella/snap7) at a pinned revision with the harness in `integration/native_snap7/`
   and runs Snap7's client against this library's server and `s7-cli` against Snap7's server; every check must pass.
+- `python integration/stress.py -- dotnet tools/S7.Stress/bin/Release/net8.0/s7-stress.dll`: the client behind a proxy that
+  delays, drops, repeats and damages the replies of python-snap7's emulator. It must never hang, crash or return data of
+  the wrong size, and must recover. CI runs it once a week, not on pull requests.
 - `tools/S7.Oracle` builds `s7-dotnet-decode`, the decoder oracle for s7-lean's conformance corpus.
   CI checks it against every corpus kind in `CORPUS_KINDS` at the s7-lean commit in `CORPUS_PIN`:
 

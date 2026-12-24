@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 
 namespace S7;
@@ -111,7 +112,7 @@ internal sealed class IsoTransport : IAsyncDisposable
             }
             var t = new IsoTransport(tcp, timeout);
             await t.WriteFrameAsync(connectionRequest, cancellationToken).ConfigureAwait(false);
-            Iso.DecodeConnectionConfirm(await t.ReadFrameAsync(cancellationToken).ConfigureAwait(false));
+            Iso.DecodeConnectionConfirm(await t.ReadFrameAsync(Stopwatch.GetTimestamp(), cancellationToken).ConfigureAwait(false));
             return t;
         }
         catch
@@ -129,7 +130,7 @@ internal sealed class IsoTransport : IAsyncDisposable
     {
         tcp.NoDelay = true;
         var t = new IsoTransport(tcp, timeout);
-        var cr = await t.ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+        var cr = await t.ReadFrameAsync(Stopwatch.GetTimestamp(), cancellationToken).ConfigureAwait(false);
         if (cr.Length < 7 || cr[1] != Iso.ConnectionRequest)
         {
             throw new S7ConnectionException("expected a COTP connection request");
@@ -138,12 +139,14 @@ internal sealed class IsoTransport : IAsyncDisposable
         return t;
     }
 
-    private async Task<T> WithTimeout<T>(Func<CancellationToken, ValueTask<T>> io, string what, CancellationToken cancellationToken)
+    private async Task<T> WithTimeout<T>(Func<CancellationToken, ValueTask<T>> io, string what, CancellationToken cancellationToken,
+        long? started = null)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (_timeout > TimeSpan.Zero)
         {
-            cts.CancelAfter(_timeout);
+            var left = started is { } s ? _timeout - Stopwatch.GetElapsedTime(s) : _timeout;
+            cts.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
         }
         try
         {
@@ -169,11 +172,12 @@ internal sealed class IsoTransport : IAsyncDisposable
         }, "send", cancellationToken);
     }
 
-    private async Task<byte[]> ReadFrameAsync(CancellationToken cancellationToken)
+    // The timeout counts from `started`, so that it bounds a whole PDU however slowly it arrives.
+    private async Task<byte[]> ReadFrameAsync(long started, CancellationToken cancellationToken)
     {
         if (_payload is null)
         {
-            await FillAsync(_head, cancellationToken).ConfigureAwait(false);
+            await FillAsync(_head, started, cancellationToken).ConfigureAwait(false);
             if (_head[0] != 3)
             {
                 throw new S7ConnectionException($"invalid TPKT version {_head[0]}");
@@ -186,7 +190,7 @@ internal sealed class IsoTransport : IAsyncDisposable
             _payload = new byte[n - 4];
             _received = 0;
         }
-        await FillAsync(_payload, cancellationToken).ConfigureAwait(false);
+        await FillAsync(_payload, started, cancellationToken).ConfigureAwait(false);
         var payload = _payload;
         _payload = null;
         _received = 0;
@@ -194,7 +198,7 @@ internal sealed class IsoTransport : IAsyncDisposable
     }
 
     // Read until the buffer is full, counting in _received what it already holds.
-    private Task FillAsync(byte[] buffer, CancellationToken cancellationToken) =>
+    private Task FillAsync(byte[] buffer, long started, CancellationToken cancellationToken) =>
         WithTimeout(async ct =>
         {
             while (_received < buffer.Length)
@@ -207,7 +211,7 @@ internal sealed class IsoTransport : IAsyncDisposable
                 _received += n;
             }
             return true;
-        }, "receive", cancellationToken);
+        }, "receive", cancellationToken, started);
 
     /// <summary>Send one S7 PDU in one COTP data TPDU.</summary>
     public Task SendAsync(ReadOnlySpan<byte> pdu, CancellationToken cancellationToken) =>
@@ -216,9 +220,10 @@ internal sealed class IsoTransport : IAsyncDisposable
     /// <summary>Receive one S7 PDU, reassembling COTP data TPDUs up to the one with the EOT bit.</summary>
     public async Task<byte[]> ReceiveAsync(CancellationToken cancellationToken)
     {
+        var started = Stopwatch.GetTimestamp();
         while (true)
         {
-            var p = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+            var p = await ReadFrameAsync(started, cancellationToken).ConfigureAwait(false);
             if (p.Length < 3 || p[0] != 2 || p[1] != Iso.Data)
             {
                 if (p.Length >= 2 && p[1] == Iso.DisconnectRequest)
