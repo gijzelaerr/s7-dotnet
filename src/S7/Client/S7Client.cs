@@ -18,8 +18,14 @@ public sealed record S7ClientOptions
     /// <summary>The calling (local) TSAP.</summary>
     public int LocalTsap { get; init; } = 0x0100;
 
-    /// <summary>The PDU length asked for at setup.</summary>
-    public int PduLength { get; init; } = 480;
+    /// <summary>The PDU length asked for at setup; the PLC grants at most its own.</summary>
+    public int PduLength { get; init; } = 960;
+
+    /// <summary>
+    /// How many read requests may be on their way at once. The client asks for it at setup and the PLC grants at most its
+    /// own number (an S7-1215C and an S7-1512SP: 3). 1 sends one request at a time, as writes always go.
+    /// </summary>
+    public int MaxParallel { get; init; } = 8;
 
     /// <summary>The COTP TPDU size asked for, as a power of two (10: 1024 bytes).</summary>
     public byte TpduSizeExponent { get; init; } = 0x0A;
@@ -33,7 +39,8 @@ public sealed record S7ClientOptions
 
 /// <summary>
 /// A classic S7 client (python-snap7's <c>Client</c>). Every operation has an asynchronous form (<c>...Async</c>) and a
-/// blocking one. Requests are sent one at a time; the client may be shared between tasks.
+/// blocking one. The requests of a long read are sent several at a time, all others one at a time; the client may be shared
+/// between tasks.
 /// </summary>
 public sealed partial class S7Client : IAsyncDisposable, IDisposable
 {
@@ -47,6 +54,7 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     private readonly S7ClientOptions _options;
     private IsoTransport? _transport;
     private int _reference;
+    private int _parallel = 1; // read requests the PLC takes at once
 
     // References of requests that were sent but whose caller cancelled before the reply came: their replies are still on
     // the way.
@@ -110,13 +118,16 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
         {
             throw new ArgumentException($"PDU length {o.PduLength} out of range");
         }
+        if (o.MaxParallel is < 1 or > 0xFFFF)
+        {
+            throw new ArgumentException($"{o.MaxParallel} parallel requests is out of range");
+        }
         var transport = await IsoTransport.ConnectAsync(host, o.Port, cr, o.Timeout, cancellationToken).ConfigureAwait(false);
         var client = new S7Client(transport, o);
         try
         {
             var reference = client.NextReference();
-            var response = await client.ExchangeAsync(reference, S7Pdu.EncodeSetupCommunication(reference, 1, 1, o.PduLength),
-                cancellationToken).ConfigureAwait(false);
+            var response = await client.ExchangeAsync(reference, S7Pdu.EncodeSetupCommunication(reference, o.MaxParallel, o.MaxParallel, o.PduLength), cancellationToken).ConfigureAwait(false);
             S7Pdu.ValidateResponse(response, reference, S7Pdu.SetupCommunicationFunction);
             if (response.Parameters.Length != 8)
             {
@@ -128,6 +139,8 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
                 throw new S7ProtocolException($"negotiated PDU length is too small: {pdu}");
             }
             client.PduLength = pdu;
+            var granted = Math.Min(response.Parameters[2] << 8 | response.Parameters[3], response.Parameters[4] << 8 | response.Parameters[5]);
+            client._parallel = Math.Clamp(granted, 1, o.MaxParallel);
             return client;
         }
         catch
@@ -262,6 +275,110 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
             return (reference, await ExchangeAsync(reference, request, cancellationToken).ConfigureAwait(false));
         }, cancellationToken);
 
+    // Send read requests, as many on their way at once as the PLC agreed to, and hand each response to `handle`, which may
+    // see them out of order. After a refusal nothing more is sent, but the replies still on their way are read, so that the
+    // connection stays usable; the refusal of the earliest request is thrown.
+    private async Task ReadJobsAsync(int count, Func<int, int, byte[]> build, Action<int, int, S7Response> handle,
+        CancellationToken cancellationToken)
+    {
+        if (count <= 1 || _parallel <= 1)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var (reference, response) = await JobAsync(r => build(i, r), cancellationToken).ConfigureAwait(false);
+                handle(i, reference, response);
+            }
+            return;
+        }
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ReadWindowAsync(count, build, handle, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private async Task ReadWindowAsync(int count, Func<int, int, byte[]> build, Action<int, int, S7Response> handle,
+        CancellationToken cancellationToken)
+    {
+        var t = Transport;
+        var pending = new Dictionary<int, int>();
+        var burst = new List<byte[]>();
+        var (next, stale, failed) = (0, 0, 0);
+        S7Exception? failure = null;
+        var sending = false;
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                burst.Clear();
+                while (failure is null && next < count && pending.Count < _parallel)
+                {
+                    var reference = NextReference();
+                    burst.Add(build(next, reference));
+                    _abandoned.Remove(reference);
+                    pending[reference] = next++;
+                }
+                if (burst.Count > 0)
+                {
+                    sending = true;
+                    await t.SendAsync(burst, cancellationToken).ConfigureAwait(false);
+                    sending = false;
+                }
+                if (pending.Count == 0)
+                {
+                    break;
+                }
+                var pdu = await t.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                var answered = pdu.Length < 6 || pdu[0] != S7Pdu.ProtocolId ? -1 : pdu[4] << 8 | pdu[5];
+                if (!pending.Remove(answered, out var index))
+                {
+                    if (!_abandoned.Remove(answered) && stale++ == 3)
+                    {
+                        throw new S7ConnectionException("the PLC keeps answering requests that were not sent");
+                    }
+                    continue;
+                }
+                stale = 0;
+                try
+                {
+                    handle(index, answered, S7Pdu.DecodeResponse(pdu));
+                }
+                catch (S7Exception e) when (e is not S7ConnectionException)
+                {
+                    if (failure is null || index < failed)
+                    {
+                        (failure, failed) = (e, index);
+                    }
+                }
+            }
+        }
+        catch (S7ConnectionException e)
+        {
+            throw Failed(e);
+        }
+        catch (OperationCanceledException)
+        {
+            if (sending)
+            {
+                Abort(); // part of the requests may have left
+            }
+            else
+            {
+                _abandoned.UnionWith(pending.Keys);
+            }
+            throw;
+        }
+        if (failure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        }
+    }
+
     private long _execTicks;
 
     /// <summary>
@@ -376,17 +493,17 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
             throw new ArgumentException("size must be positive");
         }
         var chunk = ReadChunkCount(wl);
-        var output = new List<byte>(size * S7Pdu.ElementSize(wl));
-        for (var done = 0; done < size;)
-        {
-            var part = new S7Item(area, dbNumber, start + done * AddressStep(wl), Math.Min(chunk, size - done), wl);
-            var (reference, response) = await JobAsync(r => S7Items.EncodeRead(r, [part]), cancellationToken).ConfigureAwait(false);
-            var result = S7Items.DecodeRead(reference, [part], response)[0];
-            result.ThrowIfFailed();
-            output.AddRange(result.Data);
-            done += part.Count;
-        }
-        return [.. output];
+        var width = S7Pdu.ElementSize(wl);
+        var output = new byte[size * width];
+        S7Item Part(int i) => new(area, dbNumber, start + i * chunk * AddressStep(wl), Math.Min(chunk, size - i * chunk), wl);
+        await ReadJobsAsync((size + chunk - 1) / chunk, (i, reference) => S7Items.EncodeRead(reference, [Part(i)]),
+            (i, reference, response) =>
+            {
+                var result = S7Items.DecodeRead(reference, [Part(i)], response)[0];
+                result.ThrowIfFailed();
+                result.Data.CopyTo(output, i * chunk * width);
+            }, cancellationToken).ConfigureAwait(false);
+        return output;
     }
 
     /// <summary>Write to an area in as many requests as the PDU length needs (python-snap7's <c>write_area</c>).</summary>
@@ -513,24 +630,28 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
             var readItems = byteIndices.Select((i, k) => new ReadItem((int)items[i].Area, items[i].DbNumber, items[i].Start, 0,
                 items[i].Count, k)).ToList();
             var packets = ReadOptimizer.Plan(readItems, _options.MultiReadMaxGap, Math.Max(1, PduLength - 18), PduLength, MaxVars);
+            // A block that no reply can hold takes several requests; every other packet takes one.
+            var whole = new List<(ReadPacket Packet, S7Item[] Items)>();
             foreach (var packet in packets)
             {
-                if (packet.Blocks.Count == 1)
+                var b = packet.Blocks[0];
+                if (packet.Blocks.Count == 1 && b.ByteLength > ReadChunkCount(WordLen.Byte))
                 {
-                    var b = packet.Blocks[0];
-                    b.Buffer = await ReadAreaAsync(Enum.IsDefined(typeof(Area), (byte)b.Area) ? (Area)b.Area : Area.DB, b.DbNumber,
-                        b.StartOffset, b.ByteLength, WordLen.Byte, cancellationToken).ConfigureAwait(false);
+                    b.Buffer = await ReadAreaUntimedAsync((Area)b.Area, b.DbNumber, b.StartOffset, b.ByteLength, WordLen.Byte,
+                        cancellationToken).ConfigureAwait(false);
                     continue;
                 }
-                var request = packet.Blocks.Select(b => new S7Item((Area)b.Area, b.DbNumber, b.StartOffset, b.ByteLength, WordLen.Byte))
-                    .ToList();
-                var answers = await ReadItemsAsync(request, cancellationToken).ConfigureAwait(false);
+                whole.Add((packet, [.. packet.Blocks.Select(x => new S7Item((Area)x.Area, x.DbNumber, x.StartOffset, x.ByteLength, WordLen.Byte))]));
+            }
+            await ReadJobsAsync(whole.Count, (i, reference) => S7Items.EncodeRead(reference, whole[i].Items), (i, reference, response) =>
+            {
+                var answers = S7Items.DecodeRead(reference, whole[i].Items, response);
                 for (var k = 0; k < answers.Length; k++)
                 {
                     answers[k].ThrowIfFailed();
-                    packet.Blocks[k].Buffer = answers[k].Data;
+                    whole[i].Packet.Blocks[k].Buffer = answers[k].Data;
                 }
-            }
+            }, cancellationToken).ConfigureAwait(false);
             var extracted = ReadOptimizer.ExtractResults(packets, readItems.Count);
             for (var k = 0; k < byteIndices.Count; k++)
             {

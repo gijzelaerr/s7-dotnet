@@ -128,4 +128,83 @@ public class RobustnessTests
         await stop.CancelAsync();
         await trickle;
     }
+
+    /// <summary>A PLC that takes `parallel` requests at once and answers each batch of them backwards.</summary>
+    private static async Task ServeParallelAsync(TcpListener listener, int parallel, int batches, Func<int, int, byte?> refuse)
+    {
+        using var peer = await listener.AcceptTcpClientAsync();
+        peer.NoDelay = true;
+        var stream = peer.GetStream();
+        await ReadFrameAsync(stream);
+        await stream.WriteAsync(Iso.Tpkt([6, Iso.ConnectionConfirm, 0, 1, 0, 1, 0]));
+        var setup = await ReadFrameAsync(stream);
+        await stream.WriteAsync(Frame([0x32, 3, 0, 0, setup[7], setup[8], 0, 8, 0, 0, 0, 0, 0xF0, 0, 0, (byte)parallel, 0,
+            (byte)parallel, 0, 240]));
+        for (var batch = 0; batch < batches; batch++)
+        {
+            var requests = new List<byte[]>();
+            for (var i = 0; i < parallel; i++)
+            {
+                requests.Add((await ReadFrameAsync(stream))[3..]);
+            }
+            for (var i = parallel - 1; i >= 0; i--)
+            {
+                var r = requests[i];
+                var count = r[16] << 8 | r[17];
+                var start = (r[21] << 16 | r[22] << 8 | r[23]) / 8;
+                var data = Block(start + count)[start..];
+                byte[] item = refuse(batch, i) is { } code
+                    ? [code, 0, 0, 0]
+                    : [0xFF, 4, (byte)(count * 8 >> 8), (byte)(count * 8), .. data];
+                await stream.WriteAsync(Frame([0x32, 3, 0, 0, r[4], r[5], 0, 2, (byte)(item.Length >> 8), (byte)item.Length, 0, 0,
+                    4, 1, .. item]));
+            }
+        }
+        await stream.CopyToAsync(Stream.Null);
+    }
+
+    [Fact]
+    public async Task ReadsInParallelAndPutsTheRepliesInOrder()
+    {
+        const int Size = 4 * (240 - 18);
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        // The second batch has two refused reads, which must leave the connection usable for the third.
+        var plc = ServeParallelAsync(listener, 4, 3, (batch, i) => batch == 1 && (i == 1 || i == 2) ? (byte)(i == 1 ? 5 : 10) : null);
+        await using (var client = await S7Client.ConnectAsync("127.0.0.1", 0, 1,
+            new S7ClientOptions { Port = ((IPEndPoint)listener.LocalEndpoint).Port }))
+        {
+            Assert.Equal(Block(Size), await client.DbReadAsync(1, 0, Size));
+            var refused = await Assert.ThrowsAsync<S7ProtocolException>(() => client.DbReadAsync(1, 0, Size));
+            Assert.Contains("05", refused.Message);
+            Assert.Equal(Block(Size), await client.DbReadAsync(1, 0, Size));
+        }
+        await plc;
+        listener.Stop();
+    }
+
+    [Fact]
+    public async Task ACancelledParallelReadLeavesTheConnectionUsable()
+    {
+        const int Size = 4 * (240 - 18);
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var cancel = new CancellationTokenSource();
+        var plc = ServeParallelAsync(listener, 4, 2, (batch, i) =>
+        {
+            if (batch == 0 && i == 3)
+            {
+                cancel.Cancel(); // the four requests are on their way
+            }
+            return null;
+        });
+        await using (var client = await S7Client.ConnectAsync("127.0.0.1", 0, 1,
+            new S7ClientOptions { Port = ((IPEndPoint)listener.LocalEndpoint).Port }))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.DbReadAsync(1, 0, Size, cancel.Token));
+            Assert.Equal(Block(Size), await client.DbReadAsync(1, 0, Size));
+        }
+        await plc;
+        listener.Stop();
+    }
 }
