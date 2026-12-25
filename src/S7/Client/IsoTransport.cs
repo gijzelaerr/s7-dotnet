@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.Sockets;
 
 namespace S7;
@@ -74,11 +73,12 @@ internal sealed class IsoTransport : IAsyncDisposable
     private readonly NetworkStream _stream;
     private readonly TimeSpan _timeout;
 
-    // What has arrived of the next PDU. It outlives a cancelled receive, so that the next one goes on where it stopped
-    // instead of taking the rest of a frame for a new one.
-    private readonly byte[] _head = new byte[4];
-    private byte[]? _payload;
-    private int _received;
+    // What has arrived and is not yet handed out: _buffer from _start to _end, and the first TPDUs of a split PDU. It
+    // outlives a cancelled receive, so that the next one goes on where it stopped instead of taking the rest of a frame
+    // for a new one.
+    private byte[] _buffer = new byte[8192];
+    private int _start;
+    private int _end;
     private readonly List<byte> _pdu = [];
 
     private IsoTransport(TcpClient tcp, TimeSpan timeout)
@@ -112,7 +112,7 @@ internal sealed class IsoTransport : IAsyncDisposable
             }
             var t = new IsoTransport(tcp, timeout);
             await t.WriteFrameAsync(connectionRequest, cancellationToken).ConfigureAwait(false);
-            Iso.DecodeConnectionConfirm(await t.ReadFrameAsync(Stopwatch.GetTimestamp(), cancellationToken).ConfigureAwait(false));
+            Iso.DecodeConnectionConfirm(await t.WithTimeout(t.ReadFrameAsync, "receive", cancellationToken).ConfigureAwait(false));
             return t;
         }
         catch
@@ -130,7 +130,7 @@ internal sealed class IsoTransport : IAsyncDisposable
     {
         tcp.NoDelay = true;
         var t = new IsoTransport(tcp, timeout);
-        var cr = await t.ReadFrameAsync(Stopwatch.GetTimestamp(), cancellationToken).ConfigureAwait(false);
+        var cr = await t.WithTimeout(t.ReadFrameAsync, "receive", cancellationToken).ConfigureAwait(false);
         if (cr.Length < 7 || cr[1] != Iso.ConnectionRequest)
         {
             throw new S7ConnectionException("expected a COTP connection request");
@@ -139,14 +139,12 @@ internal sealed class IsoTransport : IAsyncDisposable
         return t;
     }
 
-    private async Task<T> WithTimeout<T>(Func<CancellationToken, ValueTask<T>> io, string what, CancellationToken cancellationToken,
-        long? started = null)
+    private async Task<T> WithTimeout<T>(Func<CancellationToken, ValueTask<T>> io, string what, CancellationToken cancellationToken)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (_timeout > TimeSpan.Zero)
         {
-            var left = started is { } s ? _timeout - Stopwatch.GetElapsedTime(s) : _timeout;
-            cts.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+            cts.CancelAfter(_timeout);
         }
         try
         {
@@ -162,68 +160,101 @@ internal sealed class IsoTransport : IAsyncDisposable
         }
     }
 
-    private Task WriteFrameAsync(byte[] payload, CancellationToken cancellationToken)
-    {
-        var frame = Iso.Tpkt(payload);
-        return WithTimeout(async ct =>
-        {
-            await _stream.WriteAsync(frame, ct).ConfigureAwait(false);
-            return true;
-        }, "send", cancellationToken);
-    }
+    private Task WriteFrameAsync(byte[] payload, CancellationToken cancellationToken) => WriteAsync(Iso.Tpkt(payload), cancellationToken);
 
-    // The timeout counts from `started`, so that it bounds a whole PDU however slowly it arrives.
-    private async Task<byte[]> ReadFrameAsync(long started, CancellationToken cancellationToken)
-    {
-        if (_payload is null)
-        {
-            await FillAsync(_head, started, cancellationToken).ConfigureAwait(false);
-            if (_head[0] != 3)
-            {
-                throw new S7ConnectionException($"invalid TPKT version {_head[0]}");
-            }
-            var n = _head[2] << 8 | _head[3];
-            if (n < 7)
-            {
-                throw new S7ConnectionException($"invalid TPKT length {n}");
-            }
-            _payload = new byte[n - 4];
-            _received = 0;
-        }
-        await FillAsync(_payload, started, cancellationToken).ConfigureAwait(false);
-        var payload = _payload;
-        _payload = null;
-        _received = 0;
-        return payload;
-    }
-
-    // Read until the buffer is full, counting in _received what it already holds.
-    private Task FillAsync(byte[] buffer, long started, CancellationToken cancellationToken) =>
+    private Task WriteAsync(ReadOnlyMemory<byte> frames, CancellationToken cancellationToken) =>
         WithTimeout(async ct =>
         {
-            while (_received < buffer.Length)
-            {
-                var n = await _stream.ReadAsync(buffer.AsMemory(_received), ct).ConfigureAwait(false);
-                if (n == 0)
-                {
-                    throw new EndOfStreamException();
-                }
-                _received += n;
-            }
+            await _stream.WriteAsync(frames, ct).ConfigureAwait(false);
             return true;
-        }, "receive", cancellationToken, started);
+        }, "send", cancellationToken);
 
-    /// <summary>Send one S7 PDU in one COTP data TPDU.</summary>
-    public Task SendAsync(ReadOnlySpan<byte> pdu, CancellationToken cancellationToken) =>
-        WriteFrameAsync([2, Iso.Data, 0x80, .. pdu], cancellationToken);
-
-    /// <summary>Receive one S7 PDU, reassembling COTP data TPDUs up to the one with the EOT bit.</summary>
-    public async Task<byte[]> ReceiveAsync(CancellationToken cancellationToken)
+    // The payload of the next TPKT frame, if all of it has arrived.
+    private byte[]? TakeFrame()
     {
-        var started = Stopwatch.GetTimestamp();
+        var arrived = _buffer.AsSpan(_start, _end - _start);
+        if (arrived.Length < 4)
+        {
+            return null;
+        }
+        if (arrived[0] != 3)
+        {
+            throw new S7ConnectionException($"invalid TPKT version {arrived[0]}");
+        }
+        var n = arrived[2] << 8 | arrived[3];
+        if (n < 7)
+        {
+            throw new S7ConnectionException($"invalid TPKT length {n}");
+        }
+        if (arrived.Length < n)
+        {
+            if (n > _buffer.Length)
+            {
+                Array.Resize(ref _buffer, n);
+            }
+            return null;
+        }
+        _start += n;
+        return arrived[4..n].ToArray();
+    }
+
+    private async ValueTask<byte[]> ReadFrameAsync(CancellationToken cancellationToken)
+    {
         while (true)
         {
-            var p = await ReadFrameAsync(started, cancellationToken).ConfigureAwait(false);
+            if (TakeFrame() is { } payload)
+            {
+                return payload;
+            }
+            if (_start > 0)
+            {
+                _buffer.AsSpan(_start, _end - _start).CopyTo(_buffer);
+                _end -= _start;
+                _start = 0;
+            }
+            var n = await _stream.ReadAsync(_buffer.AsMemory(_end), cancellationToken).ConfigureAwait(false);
+            if (n == 0)
+            {
+                throw new EndOfStreamException();
+            }
+            _end += n;
+        }
+    }
+
+    /// <summary>Send one S7 PDU in one COTP data TPDU.</summary>
+    public Task SendAsync(byte[] pdu, CancellationToken cancellationToken) => SendAsync([pdu], cancellationToken);
+
+    /// <summary>Send S7 PDUs, each in a COTP data TPDU of its own, with one write.</summary>
+    public Task SendAsync(IReadOnlyList<byte[]> pdus, CancellationToken cancellationToken)
+    {
+        var frames = new byte[pdus.Sum(p => p.Length + 7)];
+        var at = 0;
+        foreach (var pdu in pdus)
+        {
+            var n = pdu.Length + 7;
+            if (n > 0xFFFF)
+            {
+                throw new ArgumentException("TPKT payload too long");
+            }
+            ReadOnlySpan<byte> head = [3, 0, (byte)(n >> 8), (byte)n, 2, Iso.Data, 0x80];
+            head.CopyTo(frames.AsSpan(at));
+            pdu.CopyTo(frames.AsSpan(at + 7));
+            at += n;
+        }
+        return WriteAsync(frames, cancellationToken);
+    }
+
+    /// <summary>
+    /// Receive one S7 PDU, reassembling COTP data TPDUs up to the one with the EOT bit. The timeout bounds the whole PDU,
+    /// however slowly it arrives.
+    /// </summary>
+    public Task<byte[]> ReceiveAsync(CancellationToken cancellationToken) => WithTimeout(ReadPduAsync, "receive", cancellationToken);
+
+    private async ValueTask<byte[]> ReadPduAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var p = await ReadFrameAsync(cancellationToken).ConfigureAwait(false);
             if (p.Length < 3 || p[0] != 2 || p[1] != Iso.Data)
             {
                 if (p.Length >= 2 && p[1] == Iso.DisconnectRequest)
@@ -236,12 +267,17 @@ internal sealed class IsoTransport : IAsyncDisposable
             {
                 throw new S7ConnectionException("invalid class 0 COTP TPDU number");
             }
+            var last = (p[2] & 0x80) != 0;
+            if (last && _pdu.Count == 0)
+            {
+                return p[3..];
+            }
             _pdu.AddRange(p.AsSpan(3));
             if (_pdu.Count > Iso.MaxReassembly)
             {
                 throw new S7ConnectionException($"COTP data unit exceeds {Iso.MaxReassembly} bytes");
             }
-            if ((p[2] & 0x80) != 0)
+            if (last)
             {
                 var pdu = _pdu.ToArray();
                 _pdu.Clear();
