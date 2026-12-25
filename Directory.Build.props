@@ -8,7 +8,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <Authors>Gijs Molenaar</Authors>
     <Copyright>Copyright (c) 2026 Gijs Molenaar</Copyright>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/gijzelaerr/s7-dotnet</PackageProjectUrl>
     <RepositoryUrl>https://github.com/gijzelaerr/s7-dotnet</RepositoryUrl>
