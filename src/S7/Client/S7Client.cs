@@ -497,17 +497,16 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Read several ranges (python-snap7's <c>read_multi_vars</c> on dictionaries): byte ranges are merged and packed into
-    /// multi-item requests by the read optimizer, timers and counters are read one by one. Throws on any failed item.
+    /// multi-item requests by the read optimizer, items of other word lengths are read one by one. Throws on any failed item.
     /// </summary>
     private async Task<byte[][]> ReadMultiVarsUntimedAsync(IReadOnlyList<S7Item> items, CancellationToken cancellationToken)
     {
         var results = new byte[items.Count][];
-        var byteIndices = Enumerable.Range(0, items.Count).Where(i => items[i].Area is not (Area.CT or Area.TM)).ToList();
+        var byteIndices = Enumerable.Range(0, items.Count).Where(i => items[i].EffectiveWordLen == WordLen.Byte).ToList();
         var optimized = byteIndices.Count > 1 && _options.UseOptimizer;
         foreach (var it in items)
         {
-            S7Pdu.CheckAddressRange(it.Start, optimized && it.Area is not (Area.CT or Area.TM) ? WordLen.Byte : it.EffectiveWordLen,
-                it.Count);
+            S7Pdu.CheckAddressRange(it.Start, it.EffectiveWordLen, it.Count);
         }
         if (optimized)
         {
@@ -548,7 +547,7 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Read several ranges (python-snap7's <c>read_multi_vars</c> on dictionaries): byte ranges are merged and packed into
-    /// multi-item requests by the read optimizer, timers and counters are read one by one. Throws on any failed item.
+    /// multi-item requests by the read optimizer, items of other word lengths are read one by one. Throws on any failed item.
     /// </summary>
     public Task<byte[][]> ReadMultiVarsAsync(IReadOnlyList<S7Item> items, CancellationToken cancellationToken = default) =>
         TimedAsync(() => ReadMultiVarsUntimedAsync(items, cancellationToken));
@@ -579,6 +578,10 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
 
     // ---- tags ----
 
+    // Tag fields hold any number the text gives; casting would silently address another DB or byte.
+    private static int Narrow(long value) =>
+        value is >= 0 and <= int.MaxValue ? (int)value : throw new ArgumentException($"tag address {value} out of range");
+
     private static Tag Resolve(string address) => TagAddress.Parse(address);
 
     private static List<TagScalar> DecodeTag(Tag tag, byte[] data) =>
@@ -586,7 +589,7 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
 
     /// <summary>Read a tag's values (python-snap7's <c>read_tag</c>): one value per element.</summary>
     public async Task<IReadOnlyList<TagScalar>> ReadTagAsync(Tag tag, CancellationToken cancellationToken = default) =>
-        DecodeTag(tag, await ReadAreaAsync(tag.Area, (int)tag.DbNumber, (int)tag.ByteOffset, (int)tag.Size, WordLen.Byte,
+        DecodeTag(tag, await ReadAreaAsync(tag.Area, Narrow(tag.DbNumber), Narrow(tag.ByteOffset), Narrow(tag.Size), WordLen.Byte,
             cancellationToken).ConfigureAwait(false));
 
     /// <summary>Read a tag given as PLC4X or nodeS7 text.</summary>
@@ -597,7 +600,7 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     public async Task<IReadOnlyList<IReadOnlyList<TagScalar>>> ReadTagsAsync(IReadOnlyList<Tag> tags,
         CancellationToken cancellationToken = default)
     {
-        var data = await ReadMultiVarsAsync(tags.Select(t => new S7Item(t.Area, (int)t.DbNumber, (int)t.ByteOffset, (int)t.Size,
+        var data = await ReadMultiVarsAsync(tags.Select(t => new S7Item(t.Area, Narrow(t.DbNumber), Narrow(t.ByteOffset), Narrow(t.Size),
             t.Area is Area.CT or Area.TM ? null : WordLen.Byte)).ToList(), cancellationToken).ConfigureAwait(false);
         return tags.Select((t, i) => (IReadOnlyList<TagScalar>)DecodeTag(t, data[i])).ToList();
     }
@@ -605,12 +608,12 @@ public sealed partial class S7Client : IAsyncDisposable, IDisposable
     /// <summary>Write a tag's values (python-snap7's <c>write_tag</c>); BOOL tags keep the other bits of their bytes.</summary>
     public async Task WriteTagAsync(Tag tag, IReadOnlyList<TagScalar> values, CancellationToken cancellationToken = default)
     {
-        var size = (int)tag.Size;
+        var size = Narrow(tag.Size);
         var current = PyText.Upper(tag.Datatype) == "BOOL"
-            ? await ReadAreaAsync(tag.Area, (int)tag.DbNumber, (int)tag.ByteOffset, size, WordLen.Byte, cancellationToken).ConfigureAwait(false)
+            ? await ReadAreaAsync(tag.Area, Narrow(tag.DbNumber), Narrow(tag.ByteOffset), size, WordLen.Byte, cancellationToken).ConfigureAwait(false)
             : new byte[size];
         var bytes = TagValueCodec.Encode(tag, current, values) ?? throw new ArgumentException($"the values do not fit a {tag.Datatype}");
-        await WriteAreaAsync(tag.Area, (int)tag.DbNumber, (int)tag.ByteOffset, bytes, WordLen.Byte, cancellationToken).ConfigureAwait(false);
+        await WriteAreaAsync(tag.Area, Narrow(tag.DbNumber), Narrow(tag.ByteOffset), bytes, WordLen.Byte, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Write a tag given as PLC4X or nodeS7 text.</summary>

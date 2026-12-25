@@ -31,7 +31,10 @@ public sealed partial class S7Server : IAsyncDisposable, IDisposable
     private byte _cpu = 8;
     private int _clientCount;
 
-    /// <summary>Raised for each connection, disconnection and request. Handlers run on the connection's task.</summary>
+    /// <summary>
+    /// Raised for each connection, disconnection and request. Handlers run on the connection's task; their exceptions are
+    /// ignored.
+    /// </summary>
     public event Action<ServerEvent>? ClientEvent;
 
     /// <summary>The port the server listens on, once started.</summary>
@@ -189,6 +192,20 @@ public sealed partial class S7Server : IAsyncDisposable, IDisposable
             {
                 tcp = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
             }
+            catch (SocketException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Accepting one client may fail, for example without free file descriptors; the server goes on.
+                Emit(SrvEventCode.ClientException, 0);
+                try
+                {
+                    await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                continue;
+            }
             catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException)
             {
                 return;
@@ -208,6 +225,18 @@ public sealed partial class S7Server : IAsyncDisposable, IDisposable
                 _clients.RemoveAll(t => t.IsCompleted);
                 _clients.Add(task);
             }
+        }
+    }
+
+    // A handler's exception must not end the connection or the server.
+    private void Raise(ServerEvent e)
+    {
+        try
+        {
+            ClientEvent?.Invoke(e);
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -253,11 +282,11 @@ public sealed partial class S7Server : IAsyncDisposable, IDisposable
                 var cr = await ReadFrameAsync(stream, cancellationToken).ConfigureAwait(false);
                 if (cr is null || ServerIso.ParseConnectionRequest(cr) is not { } iso || ServerIso.ConnectionConfirm(iso) is not { } cc)
                 {
-                    ClientEvent?.Invoke(new ServerEvent(ServerEventKind.ClientRejected, endpoint));
+                    Raise(new ServerEvent(ServerEventKind.ClientRejected, endpoint));
                     return;
                 }
                 await stream.WriteAsync(cc, cancellationToken).ConfigureAwait(false);
-                ClientEvent?.Invoke(new ServerEvent(ServerEventKind.ClientConnected, endpoint));
+                Raise(new ServerEvent(ServerEventKind.ClientConnected, endpoint));
                 while (true)
                 {
                     // receive_data: data frames up to the one with the EOT bit.
@@ -285,7 +314,7 @@ public sealed partial class S7Server : IAsyncDisposable, IDisposable
                         }
                     }
                     var request = pdu.ToArray();
-                    ClientEvent?.Invoke(new ServerEvent(ServerEventKind.Request, endpoint, request));
+                    Raise(new ServerEvent(ServerEventKind.Request, endpoint, request));
                     List<byte[]> replies;
                     List<SrvEvent> events;
                     (replies, events) = await ServePduAsync(state, request, sender, cancellationToken).ConfigureAwait(false);
@@ -307,8 +336,9 @@ public sealed partial class S7Server : IAsyncDisposable, IDisposable
         catch (OperationCanceledException)
         {
         }
-        catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
+        catch (Exception)
         {
+            // The connection broke, or serving the request failed (a callback or the clock threw): this client ends.
             if (!cancellationToken.IsCancellationRequested)
             {
                 Emit(SrvEventCode.ClientException, sender);
@@ -317,7 +347,7 @@ public sealed partial class S7Server : IAsyncDisposable, IDisposable
         finally
         {
             Interlocked.Decrement(ref _clientCount);
-            ClientEvent?.Invoke(new ServerEvent(ServerEventKind.ClientDisconnected, endpoint));
+            Raise(new ServerEvent(ServerEventKind.ClientDisconnected, endpoint));
             Emit(SrvEventCode.ClientDisconnected, sender);
         }
     }

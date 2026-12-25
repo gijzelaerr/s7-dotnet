@@ -134,8 +134,15 @@ public sealed partial class S7Server
                 toEvent = (e.Code & _eventMask) != 0 ? _onEvent : null;
                 toRead = e.Code == SrvEventCode.DataRead ? _onRead : null;
             }
-            toRead?.Invoke(e);
-            toEvent?.Invoke(e);
+            // A callback's exception must not stop the server.
+            try
+            {
+                toRead?.Invoke(e);
+                toEvent?.Invoke(e);
+            }
+            catch (Exception)
+            {
+            }
         }
     }
 

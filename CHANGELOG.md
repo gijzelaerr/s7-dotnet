@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `S7Partner.BRecvAsync` that times out or is cancelled in the middle of a block goes on with that block when it is
+  called again; before, the rest of the block was taken for a new one.
+- `S7Partner.BSendAsync` that fails, times out or is cancelled during the transfer closes the connection; before, the
+  late acknowledgement made every later send fail.
+- `ReadMultiVarsAsync` with the optimizer returns whole elements for items with a word length other than BYTE; before,
+  it took their element count for a byte count.
+- A tag whose DB number or offset does not fit is refused instead of being cut off to another address.
+- Server: an exception in an event handler or callback no longer ends the server or makes `StopAsync` throw, and a
+  failed accept no longer ends the server.
 - Breaking: `ReadForceTableAsync`, `ReadForceTable`, `ParseForceTable` and `ForceEntry` are gone. SZL 0x0025 is not a
   force table: Siemens defines it as the assignment of process image partitions to OBs, with 4-byte records, and no
   S7 CPU reports forced bits through an SZL. `ReadProcessImagePartitionsAsync(ob)` (SZL 0x0025, or 0x0225 for one
