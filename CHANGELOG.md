@@ -6,7 +6,7 @@
   to 8 read requests before it waits for the first reply; the new `S7ClientOptions.MaxParallel` changes that, and the
   PLC grants at most its own number (an S7-1215C and an S7-1512SP: 3). It asks for a PDU length of 960 instead of 480,
   which halves the requests of a long read or write on an S7-1500. Writes still go one at a time.
-- The client's the timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+- The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
   trickled its reply could hold a call for minutes.
 - `S7Partner.BRecvAsync` that times out or is cancelled in the middle of a block goes on with that block when it is
   called again; before, the rest of the block was taken for a new one.
