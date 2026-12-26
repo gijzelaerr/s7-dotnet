@@ -374,11 +374,11 @@ public static class TagAddress
         var dtPart = Tag.StringType.IsMatch(upper) ? tag.Datatype : tag.Count > 1 ? $"{tag.Datatype}[{Num(tag.Count)}]" : tag.Datatype;
         if (tag.Area == Area.DB)
         {
-            return upper == "BOOL" ? $"DB{Num(tag.DbNumber)}.DBX{Num(tag.ByteOffset)}.{Num(tag.Bit)}:BOOL"
+            return upper == "BOOL" ? $"DB{Num(tag.DbNumber)}.DBX{Num(tag.ByteOffset)}.{Num(tag.Bit)}:{PyText.Upper(dtPart)}"
                 : $"DB{Num(tag.DbNumber)}:{Num(tag.ByteOffset)}:{dtPart}";
         }
         var prefix = AreaPrefix(tag.Area) ?? "?";
-        return upper == "BOOL" ? $"{prefix}{Num(tag.ByteOffset)}.{Num(tag.Bit)}:BOOL" : $"{prefix}{Num(tag.ByteOffset)}:{dtPart}";
+        return upper == "BOOL" ? $"{prefix}{Num(tag.ByteOffset)}.{Num(tag.Bit)}:{PyText.Upper(dtPart)}" : $"{prefix}{Num(tag.ByteOffset)}:{dtPart}";
     }
 
     /// <summary>Why nodeS7 syntax cannot name this tag, or null when it can.</summary>
