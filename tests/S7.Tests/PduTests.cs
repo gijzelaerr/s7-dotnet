@@ -77,6 +77,17 @@ public class PduTests
             (again.Area, again.DbNumber, again.ByteOffset, again.Bit, again.Datatype, again.Count));
     }
 
+    [Theory]
+    [InlineData("DB1.DBX9.4:BOOL[6]")]
+    [InlineData("M9.4:BOOL[6]")]
+    [InlineData("I0.0:BOOL[16]")]
+    public void TextOfABoolArrayKeepsItsCount(string address)
+    {
+        var tag = TagAddress.Parse(address);
+        Assert.Equal(address, TagAddress.RenderPlc4x(tag));
+        Assert.Equal(tag.Count, TagAddress.Parse(TagAddress.RenderPlc4x(tag)).Count);
+    }
+
     [Fact]
     public void ServerReadsBackWhatWasWritten()
     {
