@@ -35,6 +35,8 @@ jobs:
       - name: Run every kind of trouble
         env:
           SECONDS_PER_MODE: ${{ inputs.seconds || '300' }}
+          # 32 MB (hexadecimal): otherwise the heap grows for minutes before it is collected, which looks like a leak.
+          DOTNET_GCHeapHardLimit: "2000000"
         run: >
           python integration/stress.py --seconds "$SECONDS_PER_MODE" --seed "$GITHUB_RUN_NUMBER" --
           dotnet tools/S7.Stress/bin/Release/net8.0/s7-stress.dll
