@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2027-01-02)
 
 - `TagAddress.RenderPlc4x` keeps the number of elements of a BOOL array. `DB1.DBX9.4:BOOL[6]` was written as
   `DB1.DBX9.4:BOOL`, which reads back as a single bit.
